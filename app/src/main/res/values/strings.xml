@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">ArchCode</string>
+    <string name="nav_launcher">Proxy</string>
+    <string name="nav_chat">Chat</string>
+    <string name="nav_repos">Repos</string>
+    <string name="nav_rice">Rice</string>
+    <string name="proxy_start">START PROXY</string>
+    <string name="proxy_stop">STOP PROXY</string>
+    <string name="copy_url">Copy URL</string>
+    <string name="open_chrome">Open in Chrome</string>
+    <string name="copied_to_clipboard">Copied to clipboard</string>
+    <string name="proxy_service_channel_name">Local Proxy Server</string>
+    <string name="proxy_service_channel_desc">Keeps the local free-claude-code compatible HTTP proxy running for Chrome and coding apps.</string>
+</resources>

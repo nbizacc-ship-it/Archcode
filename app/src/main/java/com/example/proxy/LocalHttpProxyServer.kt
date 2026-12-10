@@ -1,0 +1,829 @@
+package com.example.proxy
+
+import android.content.Context
+import com.example.data.local.AppDatabase
+import com.example.data.local.ProviderConfigEntity
+import com.example.data.network.SandboxGeminiProvider
+import com.example.data.network.SimpleChatTurn
+import com.example.data.network.StreamChunkEvent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+class LocalHttpProxyServer(
+    private val context: Context,
+    private val port: Int = 8082
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val db = AppDatabase.getInstance(context)
+    private val sandboxGemini = SandboxGeminiProvider()
+    private var serverSocket: ServerSocket? = null
+    private var acceptJob: Job? = null
+
+    private val upstreamClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private val webConsoleBytes: ByteArray by lazy {
+        context.assets.open("web_console.html").use { it.readBytes() }
+    }
+
+    fun start(): Result<Unit> = runCatching {
+        stop()
+        val socket = ServerSocket().apply {
+            reuseAddress = true
+            bind(InetSocketAddress(port), 50)
+        }
+        serverSocket = socket
+        acceptJob = scope.launch {
+            while (isActive && !socket.isClosed) {
+                try {
+                    val client = socket.accept()
+                    launch { handleClient(client) }
+                } catch (_: Exception) {
+                    if (socket.isClosed) break
+                }
+            }
+        }
+        ProxyRuntimeManager.appendLog(
+            method = "BOOT",
+            path = "127.0.0.1:$port",
+            detail = "Embedded proxy bound and listening",
+            incrementRequests = false
+        )
+    }
+
+    fun stop() {
+        runCatching { acceptJob?.cancel() }
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        acceptJob = null
+    }
+
+    fun destroy() {
+        stop()
+        scope.cancel()
+    }
+
+    private suspend fun handleClient(socket: Socket) {
+        socket.use { s ->
+            s.soTimeout = 90_000
+            val input = BufferedInputStream(s.getInputStream())
+            val output = BufferedOutputStream(s.getOutputStream())
+            val request = readHttpRequest(input) ?: return
+
+            if (request.method == "OPTIONS") {
+                writeResponse(output, 204, "text/plain", ByteArray(0))
+                return
+            }
+
+            when {
+                request.method == "GET" && (request.path == "/" || request.path == "/index.html") -> {
+                    ProxyRuntimeManager.appendLog("GET", request.path, "Served Chrome Web Console")
+                    writeResponse(output, 200, "text/html; charset=utf-8", webConsoleBytes)
+                }
+
+                request.method == "GET" && request.path == "/health" -> {
+                    val providers = db.providerConfigDao().getAllOnce()
+                    val startedAt = ProxyRuntimeManager.state.value.startedAtMs ?: System.currentTimeMillis()
+                    val json = JSONObject().apply {
+                        put("status", "ok")
+                        put("repo", "alishahryar1/free-claude-code")
+                        put("port", port)
+                        put("providers_loaded", providers.size)
+                        put("uptime_sec", (System.currentTimeMillis() - startedAt) / 1000)
+                    }
+                    writeJson(output, 200, json.toString())
+                }
+
+                request.method == "GET" && request.path == "/v1/models" -> {
+                    val providers = db.providerConfigDao().getAllOnce().filter { it.isEnabled }
+                    val dataArr = JSONArray()
+                    providers.firstOrNull { it.apiFormat == "FIREBASE_AI" }?.let { sb ->
+                        sb.availableModelsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { modelId ->
+                            dataArr.put(JSONObject().apply {
+                                put("id", "${sb.id}/$modelId")
+                                put("object", "model")
+                                put("owned_by", sb.name)
+                                put("label", "AI (Zero-Key): $modelId")
+                            })
+                        }
+                    }
+                    listOf(
+                        "claude-sonnet-4-20250514" to "Claude Sonnet Tier (Auto-Routed)",
+                        "claude-opus-4-20250514" to "Claude Opus Tier (Auto-Routed)",
+                        "claude-3-5-haiku-20241022" to "Claude Haiku Tier (Auto-Routed)"
+                    ).forEach { (id, label) ->
+                        dataArr.put(JSONObject().apply {
+                            put("id", id)
+                            put("object", "model")
+                            put("owned_by", "free-claude-code-router")
+                            put("label", label)
+                        })
+                    }
+                    providers.filter { it.apiFormat != "FIREBASE_AI" }.forEach { p ->
+                        p.availableModelsCsv.split(",")
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .forEach { modelId ->
+                                dataArr.put(JSONObject().apply {
+                                    put("id", "${p.id}/$modelId")
+                                    put("object", "model")
+                                    put("owned_by", p.name)
+                                    put("label", "${p.shortTag}: $modelId${if (p.apiKey.isBlank() && p.id != "ollama") " (needs key)" else ""}")
+                                })
+                            }
+                    }
+                    val resp = JSONObject().apply {
+                        put("object", "list")
+                        put("data", dataArr)
+                    }
+                    ProxyRuntimeManager.appendLog("GET", "/v1/models", "Returned ${dataArr.length()} routed models")
+                    writeJson(output, 200, resp.toString())
+                }
+
+                request.method == "GET" && request.path == "/api/providers" -> {
+                    val providers = db.providerConfigDao().getAllOnce()
+                    val arr = JSONArray()
+                    providers.forEach { p ->
+                        arr.put(JSONObject().apply {
+                            put("id", p.id)
+                            put("name", p.name)
+                            put("shortTag", p.shortTag)
+                            put("baseUrl", p.baseUrl)
+                            put("defaultModelId", p.defaultModelId)
+                            put("mappedTier", p.mappedTier)
+                            put("isEnabled", p.isEnabled)
+                            put("isFreeTier", p.isFreeTier)
+                            put("signupHint", p.signupHint)
+                            put("hasKey", p.apiFormat == "FIREBASE_AI" || p.apiKey.isNotBlank() || p.id == "ollama")
+                        })
+                    }
+                    writeJson(output, 200, arr.toString())
+                }
+
+                request.method == "POST" && request.path == "/api/providers" -> {
+                    val body = JSONObject(request.body)
+                    val id = body.optString("id")
+                    val existing = db.providerConfigDao().getById(id)
+                    if (existing != null) {
+                        val updated = existing.copy(
+                            apiKey = if (body.has("apiKey")) body.optString("apiKey") else existing.apiKey,
+                            isEnabled = if (body.has("isEnabled")) body.optBoolean("isEnabled") else existing.isEnabled,
+                            defaultModelId = if (body.has("defaultModelId")) body.optString("defaultModelId") else existing.defaultModelId
+                        )
+                        db.providerConfigDao().upsert(updated)
+                        ProxyRuntimeManager.appendLog("POST", "/api/providers", "Updated ${updated.name}")
+                        writeJson(output, 200, JSONObject().put("ok", true).toString())
+                    } else {
+                        writeJson(output, 404, JSONObject().put("error", "Provider not found").toString())
+                    }
+                }
+
+                request.method == "POST" && (request.path == "/v1/messages" || request.path == "/v1/chat/completions") -> {
+                    handleMessagesProxy(request, output)
+                }
+
+                else -> {
+                    writeJson(output, 404, JSONObject().put("error", "Not found: ${request.path}").toString())
+                }
+            }
+        }
+    }
+
+    private suspend fun handleMessagesProxy(request: ParsedHttpRequest, output: OutputStream) {
+        val isAnthropicFormat = request.path == "/v1/messages"
+        val reqJson = runCatching { JSONObject(request.body) }.getOrElse {
+            writeJson(output, 400, JSONObject().put("error", "Invalid JSON body").toString())
+            return
+        }
+
+        val requestedModel = reqJson.optString("model", "gemini-4-hydrogen")
+        val stream = reqJson.optBoolean("stream", false)
+        val providers = db.providerConfigDao().getAllOnce().filter { it.isEnabled }
+        val (provider, targetModel) = resolveProviderAndModel(requestedModel, providers)
+
+        if (provider == null) {
+            writeJson(
+                output,
+                400,
+                JSONObject().put("error", JSONObject().put("message", "No enabled providers configured.")).toString()
+            )
+            return
+        }
+
+        // Route built-in Zero-Key Sandbox AI via Firebase AI Logic
+        if (provider.apiFormat == "FIREBASE_AI") {
+            handleFirebaseAiRoute(reqJson, isAnthropicFormat, stream, targetModel, output, request.path)
+            return
+        }
+
+        if (provider.apiKey.isBlank() && provider.id != "ollama") {
+            val hintMsg = "Provider '${provider.name}' requires a free API key (${provider.signupHint}), or switch to Sandbox AI (Zero-Key)."
+            ProxyRuntimeManager.appendLog("POST", request.path, "Missing key for ${provider.shortTag}", isError = true)
+            writeJson(
+                output,
+                401,
+                JSONObject().put("error", JSONObject().put("type", "authentication_error").put("message", hintMsg)).toString()
+            )
+            return
+        }
+
+        val openAiPayload = if (isAnthropicFormat) {
+            convertAnthropicToOpenAi(reqJson, targetModel)
+        } else {
+            JSONObject(reqJson.toString()).apply { put("model", targetModel) }
+        }
+
+        val targetUrl = "${provider.baseUrl.trimEnd('/')}/chat/completions"
+        val startTime = System.currentTimeMillis()
+        val okReqBuilder = Request.Builder()
+            .url(targetUrl)
+            .addHeader("Content-Type", "application/json")
+            .post(openAiPayload.toString().toRequestBody("application/json".toMediaType()))
+
+        if (provider.apiKey.isNotBlank()) {
+            okReqBuilder.addHeader("Authorization", "Bearer ${provider.apiKey}")
+        }
+        if (provider.id == "openrouter") {
+            okReqBuilder.addHeader("HTTP-Referer", "https://github.com/alishahryar1/free-claude-code")
+            okReqBuilder.addHeader("X-Title", "ArchCode Proxy")
+        }
+
+        try {
+            upstreamClient.newCall(okReqBuilder.build()).execute().use { resp ->
+                val latency = System.currentTimeMillis() - startTime
+                ProxyRuntimeManager.recordLatency(latency)
+
+                if (!resp.isSuccessful) {
+                    val errBody = resp.body?.string().orEmpty()
+                    ProxyRuntimeManager.appendLog(
+                        "POST",
+                        request.path,
+                        "${provider.shortTag}/$targetModel HTTP ${resp.code}",
+                        isError = true
+                    )
+                    writeJson(
+                        output,
+                        resp.code,
+                        JSONObject().put(
+                            "error",
+                            JSONObject().put("type", "upstream_error").put("message", "${provider.name} (${resp.code}): $errBody")
+                        ).toString()
+                    )
+                    return
+                }
+
+                ProxyRuntimeManager.appendLog(
+                    "POST",
+                    request.path,
+                    "${provider.shortTag}/$targetModel · ${latency}ms"
+                )
+
+                if (stream) {
+                    val source = resp.body?.source() ?: return
+                    if (isAnthropicFormat) {
+                        streamOpenAiToAnthropicSse(source, output, targetModel)
+                    } else {
+                        streamRawSse(source, output)
+                    }
+                } else {
+                    val rawBody = resp.body?.string().orEmpty()
+                    if (isAnthropicFormat) {
+                        writeJson(output, 200, convertOpenAiResponseToAnthropic(rawBody, targetModel))
+                    } else {
+                        writeJson(output, 200, rawBody)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            ProxyRuntimeManager.appendLog("POST", request.path, "Upstream failed: ${e.message}", isError = true)
+            writeJson(
+                output,
+                502,
+                JSONObject().put("error", JSONObject().put("type", "proxy_error").put("message", e.message ?: "Upstream failure")).toString()
+            )
+        }
+    }
+
+    private suspend fun handleFirebaseAiRoute(
+        reqJson: JSONObject,
+        isAnthropicFormat: Boolean,
+        stream: Boolean,
+        targetModel: String,
+        output: OutputStream,
+        path: String
+    ) {
+        val systemText = extractSystemPrompt(reqJson)
+        val turns = extractChatTurns(reqJson)
+        val startTime = System.currentTimeMillis()
+
+        if (stream) {
+            val headers = "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: text/event-stream; charset=utf-8\r\n" +
+                "Cache-Control: no-cache\r\n" +
+                "Access-Control-Allow-Origin: *\r\n" +
+                "Connection: close\r\n\r\n"
+            output.write(headers.toByteArray(StandardCharsets.UTF_8))
+            output.flush()
+
+            val msgId = "msg_${UUID.randomUUID().toString().take(12)}"
+            fun sendAnthropicEvent(event: String, data: JSONObject) {
+                output.write("event: $event\ndata: $data\n\n".toByteArray(StandardCharsets.UTF_8))
+                output.flush()
+            }
+
+            if (isAnthropicFormat) {
+                sendAnthropicEvent(
+                    "message_start",
+                    JSONObject().put("type", "message_start").put(
+                        "message",
+                        JSONObject()
+                            .put("id", msgId)
+                            .put("type", "message")
+                            .put("role", "assistant")
+                            .put("model", targetModel)
+                            .put("content", JSONArray())
+                            .put("usage", JSONObject().put("input_tokens", 0).put("output_tokens", 0))
+                    )
+                )
+                sendAnthropicEvent(
+                    "content_block_start",
+                    JSONObject()
+                        .put("type", "content_block_start")
+                        .put("index", 0)
+                        .put("content_block", JSONObject().put("type", "text").put("text", ""))
+                )
+            }
+
+            var inTokens = 0
+            var outTokens = 0
+            var firstTokenRecorded = false
+            sandboxGemini.streamChat(targetModel, systemText, turns).collect { evt ->
+                if (!firstTokenRecorded) {
+                    firstTokenRecorded = true
+                    ProxyRuntimeManager.recordLatency(System.currentTimeMillis() - startTime)
+                }
+                when (evt) {
+                    is StreamChunkEvent.TextDelta -> {
+                        if (isAnthropicFormat) {
+                            sendAnthropicEvent(
+                                "content_block_delta",
+                                JSONObject()
+                                    .put("type", "content_block_delta")
+                                    .put("index", 0)
+                                    .put("delta", JSONObject().put("type", "text_delta").put("text", evt.text))
+                            )
+                        } else {
+                            val chunk = JSONObject().apply {
+                                put("id", msgId)
+                                put("object", "chat.completion.chunk")
+                                put("model", targetModel)
+                                put(
+                                    "choices",
+                                    JSONArray().put(
+                                        JSONObject()
+                                            .put("index", 0)
+                                            .put("delta", JSONObject().put("content", evt.text))
+                                    )
+                                )
+                            }
+                            output.write("data: $chunk\n\n".toByteArray(StandardCharsets.UTF_8))
+                            output.flush()
+                        }
+                    }
+                    is StreamChunkEvent.ThinkingDelta -> Unit
+                    is StreamChunkEvent.Completed -> {
+                        inTokens = evt.inputTokens
+                        outTokens = evt.outputTokens
+                    }
+                    is StreamChunkEvent.Error -> {
+                        ProxyRuntimeManager.appendLog("POST", path, "AI/${targetModel}: ${evt.message}", isError = true)
+                        if (isAnthropicFormat) {
+                            sendAnthropicEvent(
+                                "error",
+                                JSONObject().put("type", "error")
+                                    .put("error", JSONObject().put("type", "api_error").put("message", evt.message))
+                            )
+                        } else {
+                            output.write(
+                                "data: ${JSONObject().put("error", JSONObject().put("message", evt.message))}\n\n"
+                                    .toByteArray(StandardCharsets.UTF_8)
+                            )
+                            output.flush()
+                        }
+                    }
+                }
+            }
+
+            if (isAnthropicFormat) {
+                sendAnthropicEvent("content_block_stop", JSONObject().put("type", "content_block_stop").put("index", 0))
+                sendAnthropicEvent(
+                    "message_delta",
+                    JSONObject()
+                        .put("type", "message_delta")
+                        .put("delta", JSONObject().put("stop_reason", "end_turn"))
+                        .put("usage", JSONObject().put("input_tokens", inTokens).put("output_tokens", outTokens))
+                )
+                sendAnthropicEvent("message_stop", JSONObject().put("type", "message_stop"))
+            } else {
+                output.write("data: [DONE]\n\n".toByteArray(StandardCharsets.UTF_8))
+                output.flush()
+            }
+            ProxyRuntimeManager.appendLog("POST", path, "AI/$targetModel · ${System.currentTimeMillis() - startTime}ms")
+        } else {
+            val sb = StringBuilder()
+            var inTokens = 0
+            var outTokens = 0
+            var errMsg: String? = null
+            sandboxGemini.streamChat(targetModel, systemText, turns).collect { evt ->
+                when (evt) {
+                    is StreamChunkEvent.TextDelta -> sb.append(evt.text)
+                    is StreamChunkEvent.Completed -> {
+                        inTokens = evt.inputTokens
+                        outTokens = evt.outputTokens
+                    }
+                    is StreamChunkEvent.Error -> errMsg = evt.message
+                    is StreamChunkEvent.ThinkingDelta -> Unit
+                }
+            }
+            ProxyRuntimeManager.recordLatency(System.currentTimeMillis() - startTime)
+            if (errMsg != null && sb.isEmpty()) {
+                ProxyRuntimeManager.appendLog("POST", path, "AI/$targetModel: $errMsg", isError = true)
+                writeJson(
+                    output,
+                    502,
+                    JSONObject().put("error", JSONObject().put("type", "api_error").put("message", errMsg)).toString()
+                )
+            } else {
+                ProxyRuntimeManager.appendLog("POST", path, "AI/$targetModel · ${System.currentTimeMillis() - startTime}ms")
+                if (isAnthropicFormat) {
+                    val resp = JSONObject().apply {
+                        put("id", "msg_${UUID.randomUUID().toString().take(12)}")
+                        put("type", "message")
+                        put("role", "assistant")
+                        put("model", targetModel)
+                        put("content", JSONArray().put(JSONObject().put("type", "text").put("text", sb.toString())))
+                        put("stop_reason", "end_turn")
+                        put("usage", JSONObject().put("input_tokens", inTokens).put("output_tokens", outTokens))
+                    }
+                    writeJson(output, 200, resp.toString())
+                } else {
+                    val resp = JSONObject().apply {
+                        put("id", "chatcmpl_${UUID.randomUUID().toString().take(12)}")
+                        put("object", "chat.completion")
+                        put("model", targetModel)
+                        put(
+                            "choices",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("index", 0)
+                                    .put("message", JSONObject().put("role", "assistant").put("content", sb.toString()))
+                                    .put("finish_reason", "stop")
+                            )
+                        )
+                    }
+                    writeJson(output, 200, resp.toString())
+                }
+            }
+        }
+    }
+
+    private fun extractSystemPrompt(reqJson: JSONObject): String {
+        val systemField = reqJson.opt("system")
+        return when (systemField) {
+            is String -> systemField
+            is JSONArray -> buildString {
+                for (i in 0 until systemField.length()) {
+                    val item = systemField.optJSONObject(i)
+                    if (item != null && item.has("text")) append(item.optString("text")).append("\n")
+                }
+            }.trim()
+            else -> ""
+        }
+    }
+
+    private fun extractChatTurns(reqJson: JSONObject): List<SimpleChatTurn> {
+        val msgs = reqJson.optJSONArray("messages") ?: return emptyList()
+        return buildList {
+            for (i in 0 until msgs.length()) {
+                val m = msgs.optJSONObject(i) ?: continue
+                val role = m.optString("role", "user")
+                val contentAny = m.opt("content")
+                val textContent = when (contentAny) {
+                    is String -> contentAny
+                    is JSONArray -> buildString {
+                        for (j in 0 until contentAny.length()) {
+                            val block = contentAny.optJSONObject(j)
+                            if (block != null && block.optString("type") == "text") {
+                                append(block.optString("text"))
+                            }
+                        }
+                    }
+                    else -> contentAny?.toString().orEmpty()
+                }
+                if (role == "user" || role == "assistant") {
+                    add(SimpleChatTurn(role, textContent))
+                }
+            }
+        }
+    }
+
+    private fun resolveProviderAndModel(
+        requestedModel: String,
+        providers: List<ProviderConfigEntity>
+    ): Pair<ProviderConfigEntity?, String> {
+        if ("/" in requestedModel) {
+            val prefix = requestedModel.substringBefore("/")
+            val rest = requestedModel.substringAfter("/")
+            val direct = providers.firstOrNull { it.id.equals(prefix, ignoreCase = true) }
+            if (direct != null) return direct to rest
+        }
+
+        val readyPool = providers.filter {
+            it.apiFormat == "FIREBASE_AI" || it.apiKey.isNotBlank()
+        }
+        val pool = readyPool.ifEmpty { providers }
+
+        val exactModelOwner = pool.firstOrNull { p ->
+            p.availableModelsCsv.split(",").any { it.trim().equals(requestedModel, ignoreCase = true) }
+        }
+        if (exactModelOwner != null) return exactModelOwner to requestedModel
+
+        // Auto-route Claude Code tier names across ready providers (prioritizing external keyed providers first, then zero-key Sandbox AI)
+        val externalReady = readyPool.filter { it.apiFormat != "FIREBASE_AI" }
+        val tier = when {
+            requestedModel.contains("opus", ignoreCase = true) -> "opus"
+            requestedModel.contains("haiku", ignoreCase = true) -> "haiku"
+            else -> "sonnet"
+        }
+        val chosen = externalReady.firstOrNull { it.mappedTier.equals(tier, ignoreCase = true) }
+            ?: externalReady.firstOrNull()
+            ?: readyPool.firstOrNull { it.apiFormat == "FIREBASE_AI" }
+            ?: pool.firstOrNull()
+        return chosen to (chosen?.defaultModelId ?: requestedModel)
+    }
+
+    private fun convertAnthropicToOpenAi(anthropic: JSONObject, targetModel: String): JSONObject {
+        val openAiMessages = JSONArray()
+        val systemText = extractSystemPrompt(anthropic)
+        if (systemText.isNotBlank()) {
+            openAiMessages.put(JSONObject().put("role", "system").put("content", systemText))
+        }
+        extractChatTurns(anthropic).forEach { turn ->
+            openAiMessages.put(JSONObject().put("role", turn.role).put("content", turn.content))
+        }
+        return JSONObject().apply {
+            put("model", targetModel)
+            put("messages", openAiMessages)
+            put("stream", anthropic.optBoolean("stream", false))
+            if (anthropic.has("max_tokens")) put("max_tokens", anthropic.optInt("max_tokens", 4096))
+            if (anthropic.has("temperature")) put("temperature", anthropic.optDouble("temperature", 0.7))
+        }
+    }
+
+    private fun convertOpenAiResponseToAnthropic(rawOpenAi: String, model: String): String {
+        val obj = runCatching { JSONObject(rawOpenAi) }.getOrNull()
+        val contentText = obj?.optJSONArray("choices")
+            ?.optJSONObject(0)
+            ?.optJSONObject("message")
+            ?.optString("content")
+            ?: rawOpenAi
+        val usage = obj?.optJSONObject("usage")
+        return JSONObject().apply {
+            put("id", "msg_${UUID.randomUUID().toString().take(12)}")
+            put("type", "message")
+            put("role", "assistant")
+            put("model", model)
+            put(
+                "content",
+                JSONArray().put(
+                    JSONObject().put("type", "text").put("text", contentText)
+                )
+            )
+            put("stop_reason", "end_turn")
+            put(
+                "usage",
+                JSONObject()
+                    .put("input_tokens", usage?.optInt("prompt_tokens", 0) ?: 0)
+                    .put("output_tokens", usage?.optInt("completion_tokens", 0) ?: 0)
+            )
+        }.toString()
+    }
+
+    private fun streamOpenAiToAnthropicSse(
+        source: okio.BufferedSource,
+        output: OutputStream,
+        model: String
+    ) {
+        val headers = "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: text/event-stream; charset=utf-8\r\n" +
+            "Cache-Control: no-cache\r\n" +
+            "Access-Control-Allow-Origin: *\r\n" +
+            "Connection: close\r\n\r\n"
+        output.write(headers.toByteArray(StandardCharsets.UTF_8))
+        output.flush()
+
+        fun sendEvent(event: String, data: JSONObject) {
+            val frame = "event: $event\ndata: $data\n\n"
+            output.write(frame.toByteArray(StandardCharsets.UTF_8))
+            output.flush()
+        }
+
+        val msgId = "msg_${UUID.randomUUID().toString().take(12)}"
+        sendEvent(
+            "message_start",
+            JSONObject().put("type", "message_start").put(
+                "message",
+                JSONObject()
+                    .put("id", msgId)
+                    .put("type", "message")
+                    .put("role", "assistant")
+                    .put("model", model)
+                    .put("content", JSONArray())
+                    .put("usage", JSONObject().put("input_tokens", 0).put("output_tokens", 0))
+            )
+        )
+        sendEvent(
+            "content_block_start",
+            JSONObject()
+                .put("type", "content_block_start")
+                .put("index", 0)
+                .put("content_block", JSONObject().put("type", "text").put("text", ""))
+        )
+
+        var outputTokens = 0
+        var inputTokens = 0
+
+        while (!source.exhausted()) {
+            val line = source.readUtf8Line() ?: break
+            if (!line.startsWith("data:")) continue
+            val payload = line.removePrefix("data:").trim()
+            if (payload.isEmpty() || payload == "[DONE]") continue
+            val chunk = runCatching { JSONObject(payload) }.getOrNull() ?: continue
+            val usage = chunk.optJSONObject("usage")
+            if (usage != null) {
+                inputTokens = usage.optInt("prompt_tokens", inputTokens)
+                outputTokens = usage.optInt("completion_tokens", outputTokens)
+            }
+            val delta = chunk.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
+            val reasoning = delta.optString("reasoning_content", "")
+            val text = delta.optString("content", "")
+            if (reasoning.isNotEmpty()) {
+                sendEvent(
+                    "content_block_delta",
+                    JSONObject()
+                        .put("type", "content_block_delta")
+                        .put("index", 0)
+                        .put("delta", JSONObject().put("type", "thinking_delta").put("thinking", reasoning))
+                )
+            }
+            if (text.isNotEmpty()) {
+                outputTokens += (text.length / 4).coerceAtLeast(1)
+                sendEvent(
+                    "content_block_delta",
+                    JSONObject()
+                        .put("type", "content_block_delta")
+                        .put("index", 0)
+                        .put("delta", JSONObject().put("type", "text_delta").put("text", text))
+                )
+            }
+        }
+
+        sendEvent("content_block_stop", JSONObject().put("type", "content_block_stop").put("index", 0))
+        sendEvent(
+            "message_delta",
+            JSONObject()
+                .put("type", "message_delta")
+                .put("delta", JSONObject().put("stop_reason", "end_turn"))
+                .put("usage", JSONObject().put("input_tokens", inputTokens).put("output_tokens", outputTokens))
+        )
+        sendEvent("message_stop", JSONObject().put("type", "message_stop"))
+    }
+
+    private fun streamRawSse(source: okio.BufferedSource, output: OutputStream) {
+        val headers = "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: text/event-stream; charset=utf-8\r\n" +
+            "Cache-Control: no-cache\r\n" +
+            "Access-Control-Allow-Origin: *\r\n" +
+            "Connection: close\r\n\r\n"
+        output.write(headers.toByteArray(StandardCharsets.UTF_8))
+        output.flush()
+        while (!source.exhausted()) {
+            val line = source.readUtf8Line() ?: break
+            output.write("$line\n".toByteArray(StandardCharsets.UTF_8))
+            output.flush()
+        }
+    }
+
+    private fun writeJson(output: OutputStream, status: Int, json: String) {
+        writeResponse(output, status, "application/json; charset=utf-8", json.toByteArray(StandardCharsets.UTF_8))
+    }
+
+    private fun writeResponse(output: OutputStream, status: Int, contentType: String, body: ByteArray) {
+        val reason = when (status) {
+            200 -> "OK"
+            204 -> "No Content"
+            400 -> "Bad Request"
+            401 -> "Unauthorized"
+            404 -> "Not Found"
+            502 -> "Bad Gateway"
+            else -> "Error"
+        }
+        val headers = "HTTP/1.1 $status $reason\r\n" +
+            "Content-Type: $contentType\r\n" +
+            "Content-Length: ${body.size}\r\n" +
+            "Access-Control-Allow-Origin: *\r\n" +
+            "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
+            "Access-Control-Allow-Headers: Content-Type, Authorization, x-api-key, anthropic-version\r\n" +
+            "Connection: close\r\n\r\n"
+        output.write(headers.toByteArray(StandardCharsets.UTF_8))
+        if (body.isNotEmpty()) output.write(body)
+        output.flush()
+    }
+
+    private data class ParsedHttpRequest(
+        val method: String,
+        val path: String,
+        val headers: Map<String, String>,
+        val body: String
+    )
+
+    private fun readHttpRequest(input: InputStream): ParsedHttpRequest? {
+        val headerBuf = ByteArrayOutputStream()
+        var cur: Int
+        var lineCount = 0
+        var emptyLineSeen = false
+
+        val headerLines = mutableListOf<String>()
+        while (true) {
+            cur = input.read()
+            if (cur == -1) break
+            if (cur == '\n'.code) {
+                val rawLine = headerBuf.toString("UTF-8").trimEnd('\r')
+                headerBuf.reset()
+                if (rawLine.isEmpty()) {
+                    if (lineCount > 0) {
+                        emptyLineSeen = true
+                        break
+                    }
+                } else {
+                    headerLines.add(rawLine)
+                    lineCount++
+                }
+            } else {
+                headerBuf.write(cur)
+            }
+        }
+        if (!emptyLineSeen || headerLines.isEmpty()) return null
+
+        val requestLine = headerLines.first().split(" ")
+        if (requestLine.size < 2) return null
+        val method = requestLine[0].uppercase()
+        val path = requestLine[1].substringBefore("?")
+        val headers = mutableMapOf<String, String>()
+        headerLines.drop(1).forEach { line ->
+            val idx = line.indexOf(':')
+            if (idx > 0) {
+                headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
+            }
+        }
+        val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+        val bodyBytes = ByteArray(contentLength)
+        var readTotal = 0
+        while (readTotal < contentLength) {
+            val n = input.read(bodyBytes, readTotal, contentLength - readTotal)
+            if (n <= 0) break
+            readTotal += n
+        }
+        return ParsedHttpRequest(
+            method = method,
+            path = path,
+            headers = headers,
+            body = String(bodyBytes, 0, readTotal, StandardCharsets.UTF_8)
+        )
+    }
+}

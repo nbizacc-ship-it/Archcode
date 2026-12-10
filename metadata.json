@@ -1,0 +1,6 @@
+{
+  "name": "ArchCode",
+  "description": "Minimalist, Arch Linux-customizable Android coding assistant & local proxy launcher for free-claude-code.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

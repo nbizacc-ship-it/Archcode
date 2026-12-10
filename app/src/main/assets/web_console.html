@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ArchCode Localhost · free-claude-code</title>
+  <style>
+    :root {
+      --bg: #11111b;
+      --surface: #181825;
+      --surface-alt: #1e1e2e;
+      --border: #313244;
+      --text: #cdd6f4;
+      --muted: #9399b2;
+      --accent: #89b4fa;
+      --peach: #fab387;
+      --green: #a6e3a1;
+      --red: #f38ba8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    .waybar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 14px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; color: var(--accent); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); display: inline-block; }
+    .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    select, input, button, textarea {
+      font-family: inherit;
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-size: 12px;
+    }
+    button { cursor: pointer; font-weight: 600; }
+    button.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+    button.secondary { border-color: var(--peach); color: var(--peach); }
+    .main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      max-width: 920px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 14px;
+      gap: 12px;
+    }
+    .crab-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .crab-art { color: var(--peach); font-size: 12px; line-height: 1.2; white-space: pre; }
+    .messages {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 280px;
+      overflow-y: auto;
+    }
+    .msg {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      line-height: 1.5;
+      font-size: 13px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .msg.user { border-left: 3px solid var(--accent); background: var(--surface-alt); }
+    .msg.assistant { border-left: 3px solid var(--peach); }
+    .msg .role { font-size: 11px; color: var(--muted); margin-bottom: 6px; text-transform: uppercase; }
+    .msg pre {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px;
+      overflow-x: auto;
+      margin: 8px 0;
+    }
+    .composer {
+      display: flex;
+      gap: 8px;
+      align-items: flex-end;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+    }
+    .composer textarea {
+      flex: 1;
+      resize: vertical;
+      min-height: 46px;
+      max-height: 160px;
+      border: none;
+      outline: none;
+      background: transparent;
+      font-size: 13px;
+    }
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.65);
+      display: none; align-items: center; justify-content: center; padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      max-width: 560px;
+      width: 100%;
+      max-height: 85vh;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .provider-row {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 10px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+    }
+    .provider-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; }
+    .badge { font-size: 10px; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border); }
+    .badge.ok { color: var(--green); border-color: var(--green); }
+    .badge.warn { color: var(--peach); border-color: var(--peach); }
+  </style>
+</head>
+<body>
+  <div class="waybar">
+    <div class="brand">
+      <span class="dot"></span>
+      <span>ARCHCODE // free-claude-code</span>
+    </div>
+    <div class="controls">
+      <select id="modelSelect"></select>
+      <button class="secondary" onclick="openKeys()">Provider Keys</button>
+      <button onclick="clearChat()">Clear</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div class="crab-card">
+      <div>
+        <div style="font-weight:700;color:var(--accent);margin-bottom:4px;">Localhost Proxy Active · /v1/messages</div>
+        <div style="font-size:11px;color:var(--muted);" id="statusLine">Loaded free-claude-code providers. Ready for Chrome coding chat.</div>
+      </div>
+      <div class="crab-art" id="crabArt"> ▐▛███▜▌
+▝▜█████▛▘
+  ▘▘ ▝▝</div>
+    </div>
+
+    <div class="messages" id="messages"></div>
+
+    <div class="composer">
+      <textarea id="promptInput" placeholder="Ask Claude Code (routed via free providers)..."></textarea>
+      <button class="primary" id="sendBtn" onclick="sendMessage()">Send</button>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="keysModal">
+    <div class="modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong>Free Provider Keys & Routing</strong>
+        <button onclick="closeKeys()">Close</button>
+      </div>
+      <div style="font-size:11px;color:var(--muted);">Keys stay locally on your phone inside ArchCode Room storage.</div>
+      <div id="providerList" style="display:flex;flex-direction:column;gap:8px;"></div>
+    </div>
+  </div>
+
+  <script>
+    const history = [];
+    let streaming = false;
+    const crabFrames = [
+      " ▐▛███▜▌\n▝▜█████▛▘\n  ▘▘ ▝▝",
+      " ▐▛◉█◉▜▌\n▝▜█████▛▘\n ▘▘   ▝▝",
+      " ▐▛███▜▌\n▀▜█████▛▀\n  ▘▘ ▝▝"
+    ];
+    let frameIdx = 0;
+    setInterval(() => {
+      frameIdx = (frameIdx + 1) % crabFrames.length;
+      document.getElementById("crabArt").textContent = crabFrames[frameIdx];
+    }, streaming ? 220 : 700);
+
+    async function loadModels() {
+      try {
+        const res = await fetch("/v1/models");
+        const data = await res.json();
+        const select = document.getElementById("modelSelect");
+        select.innerHTML = "";
+        (data.data || []).forEach(m => {
+          const opt = document.createElement("option");
+          opt.value = m.id;
+          opt.textContent = m.label || m.id;
+          select.appendChild(opt);
+        });
+      } catch (e) {
+        document.getElementById("statusLine").textContent = "Failed to load /v1/models: " + e.message;
+      }
+    }
+
+    function appendMsg(role, text) {
+      const box = document.getElementById("messages");
+      const el = document.createElement("div");
+      el.className = "msg " + role;
+      const roleEl = document.createElement("div");
+      roleEl.className = "role";
+      roleEl.textContent = role === "user" ? "you" : document.getElementById("modelSelect").value;
+      const bodyEl = document.createElement("div");
+      bodyEl.textContent = text;
+      el.appendChild(roleEl);
+      el.appendChild(bodyEl);
+      box.appendChild(el);
+      box.scrollTop = box.scrollHeight;
+      return bodyEl;
+    }
+
+    async function sendMessage() {
+      if (streaming) return;
+      const input = document.getElementById("promptInput");
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = "";
+      history.push({ role: "user", content: text });
+      appendMsg("user", text);
+      const assistantBody = appendMsg("assistant", "...");
+      streaming = true;
+      document.getElementById("sendBtn").disabled = true;
+
+      let acc = "";
+      try {
+        const res = await fetch("/v1/messages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: document.getElementById("modelSelect").value,
+            max_tokens: 4096,
+            stream: true,
+            messages: history
+          })
+        });
+        if (!res.ok) {
+          const errText = await res.text();
+          assistantBody.textContent = "Error " + res.status + ": " + errText;
+          streaming = false;
+          document.getElementById("sendBtn").disabled = false;
+          return;
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const lines = buf.split("\n");
+          buf = lines.pop() || "";
+          for (const line of lines) {
+            if (!line.startsWith("data:")) continue;
+            const payload = line.slice(5).trim();
+            if (!payload || payload === "[DONE]") continue;
+            try {
+              const evt = JSON.parse(payload);
+              if (evt.type === "content_block_delta" && evt.delta && evt.delta.text) {
+                acc += evt.delta.text;
+                assistantBody.textContent = acc;
+              } else if (evt.type === "error" && evt.error) {
+                acc += "\n[Error] " + (evt.error.message || JSON.stringify(evt.error));
+                assistantBody.textContent = acc;
+              }
+            } catch (_) {}
+          }
+        }
+        if (acc) history.push({ role: "assistant", content: acc });
+      } catch (e) {
+        assistantBody.textContent = "Network error: " + e.message;
+      } finally {
+        streaming = false;
+        document.getElementById("sendBtn").disabled = false;
+      }
+    }
+
+    function clearChat() {
+      history.length = 0;
+      document.getElementById("messages").innerHTML = "";
+    }
+
+    async function openKeys() {
+      document.getElementById("keysModal").classList.add("open");
+      const res = await fetch("/api/providers");
+      const providers = await res.json();
+      const list = document.getElementById("providerList");
+      list.innerHTML = "";
+      providers.forEach(p => {
+        const row = document.createElement("div");
+        row.className = "provider-row";
+        row.innerHTML = `
+          <div class="provider-head">
+            <strong>${p.name} (${p.shortTag})</strong>
+            <span class="badge ${p.hasKey ? 'ok' : 'warn'}">${p.hasKey ? 'KEY SET' : 'NEEDS KEY'}</span>
+          </div>
+          <div style="font-size:11px;color:var(--muted);">${p.signupHint}</div>
+          <div style="display:flex;gap:6px;">
+            <input type="password" placeholder="Paste API key..." id="key_${p.id}" style="flex:1;" />
+            <button class="primary" onclick="saveKey('${p.id}')">Save</button>
+          </div>
+        `;
+        list.appendChild(row);
+      });
+    }
+
+    async function saveKey(id) {
+      const val = document.getElementById("key_" + id).value.trim();
+      await fetch("/api/providers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, apiKey: val })
+      });
+      await openKeys();
+      await loadModels();
+    }
+
+    function closeKeys() {
+      document.getElementById("keysModal").classList.remove("open");
+    }
+
+    document.getElementById("promptInput").addEventListener("keydown", e => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage();
+      }
+    });
+
+    loadModels();
+  </script>
+</body>
+</html>

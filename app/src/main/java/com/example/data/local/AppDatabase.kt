@@ -1,0 +1,178 @@
+package com.example.data.local
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+
+@Database(
+    entities = [
+        ProviderConfigEntity::class,
+        ChatSessionEntity::class,
+        ChatMessageEntity::class,
+        RepoBookmarkEntity::class
+    ],
+    version = 1,
+    exportSchema = false
+)
+abstract class AppDatabase : RoomDatabase() {
+    abstract fun providerConfigDao(): ProviderConfigDao
+    abstract fun chatDao(): ChatDao
+    abstract fun repoBookmarkDao(): RepoBookmarkDao
+
+    companion object {
+        @Volatile
+        private var INSTANCE: AppDatabase? = null
+
+        fun getInstance(context: Context): AppDatabase {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    AppDatabase::class.java,
+                    "archcode_database.db"
+                ).build().also { INSTANCE = it }
+            }
+        }
+    }
+}
+
+object DefaultRepoSeed {
+    fun defaultProviders(): List<ProviderConfigEntity> = listOf(
+        ProviderConfigEntity(
+            id = "sandbox_gemini",
+            name = "Sandbox AI (Zero-Key)",
+            shortTag = "AI",
+            baseUrl = "firebase://ai_logic",
+            apiKey = "zero-key",
+            apiFormat = "FIREBASE_AI",
+            defaultModelId = "gemini-4-hydrogen",
+            availableModelsCsv = "gemini-4-hydrogen,gemini-3.5-flash-lite,gemini-3.8-flash",
+            mappedTier = "sonnet",
+            isEnabled = true,
+            isFreeTier = true,
+            signupHint = "Built-in zero-key AI for sandbox & Chrome localhost",
+            sortOrder = -1
+        ),
+        ProviderConfigEntity(
+            id = "openrouter",
+            name = "OpenRouter (:free)",
+            shortTag = "OR",
+            baseUrl = "https://openrouter.ai/api/v1",
+            apiFormat = "OPENAI",
+            defaultModelId = "qwen/qwen3-coder:free",
+            availableModelsCsv = "qwen/qwen3-coder:free,deepseek/deepseek-chat-v3-0324:free,meta-llama/llama-3.3-70b-instruct:free,google/gemma-3-27b-it:free,mistralai/mistral-small-3.1-24b-instruct:free",
+            mappedTier = "sonnet",
+            isEnabled = true,
+            isFreeTier = true,
+            signupHint = "Free :free models at openrouter.ai/keys",
+            sortOrder = 0
+        ),
+        ProviderConfigEntity(
+            id = "nvidia_nim",
+            name = "NVIDIA NIM",
+            shortTag = "NIM",
+            baseUrl = "https://integrate.api.nvidia.com/v1",
+            apiFormat = "OPENAI",
+            defaultModelId = "moonshotai/kimi-k2-instruct",
+            availableModelsCsv = "moonshotai/kimi-k2-instruct,deepseek-ai/deepseek-r1,qwen/qwen2.5-coder-32b-instruct,meta/llama-3.3-70b-instruct",
+            mappedTier = "opus",
+            isEnabled = true,
+            isFreeTier = true,
+            signupHint = "Free developer credits at build.nvidia.com",
+            sortOrder = 1
+        ),
+        ProviderConfigEntity(
+            id = "groq",
+            name = "Groq LPU",
+            shortTag = "GROQ",
+            baseUrl = "https://api.groq.com/openai/v1",
+            apiFormat = "OPENAI",
+            defaultModelId = "llama-3.3-70b-versatile",
+            availableModelsCsv = "llama-3.3-70b-versatile,qwen/qwen3-32b,llama-3.1-8b-instant",
+            mappedTier = "haiku",
+            isEnabled = true,
+            isFreeTier = true,
+            signupHint = "Free fast inference at console.groq.com",
+            sortOrder = 2
+        ),
+        ProviderConfigEntity(
+            id = "cerebras",
+            name = "Cerebras",
+            shortTag = "CBR",
+            baseUrl = "https://api.cerebras.ai/v1",
+            apiFormat = "OPENAI",
+            defaultModelId = "qwen-3-32b",
+            availableModelsCsv = "qwen-3-32b,llama-3.3-70b,llama3.1-8b",
+            mappedTier = "haiku",
+            isEnabled = true,
+            isFreeTier = true,
+            signupHint = "Free ultra-fast tier at cloud.cerebras.ai",
+            sortOrder = 3
+        ),
+        ProviderConfigEntity(
+            id = "google_aistudio",
+            name = "Google AI Studio",
+            shortTag = "GEM",
+            baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
+            apiFormat = "OPENAI",
+            defaultModelId = "gemini-2.5-flash",
+            availableModelsCsv = "gemini-2.5-flash,gemini-2.5-pro,gemma-3-27b-it",
+            mappedTier = "sonnet",
+            isEnabled = true,
+            isFreeTier = true,
+            signupHint = "Free tier key at aistudio.google.com/apikey",
+            sortOrder = 4
+        ),
+        ProviderConfigEntity(
+            id = "deepseek",
+            name = "DeepSeek",
+            shortTag = "DS",
+            baseUrl = "https://api.deepseek.com/v1",
+            apiFormat = "OPENAI",
+            defaultModelId = "deepseek-chat",
+            availableModelsCsv = "deepseek-chat,deepseek-reasoner",
+            mappedTier = "opus",
+            isEnabled = true,
+            isFreeTier = false,
+            signupHint = "API key from platform.deepseek.com",
+            sortOrder = 5
+        ),
+        ProviderConfigEntity(
+            id = "mistral",
+            name = "Mistral La Plateforme",
+            shortTag = "MST",
+            baseUrl = "https://api.mistral.ai/v1",
+            apiFormat = "OPENAI",
+            defaultModelId = "codestral-latest",
+            availableModelsCsv = "codestral-latest,mistral-small-latest,devstral-small-2505",
+            mappedTier = "sonnet",
+            isEnabled = true,
+            isFreeTier = true,
+            signupHint = "Free experiment tier at console.mistral.ai",
+            sortOrder = 6
+        ),
+        ProviderConfigEntity(
+            id = "ollama",
+            name = "Ollama Local",
+            shortTag = "OLM",
+            baseUrl = "http://127.0.0.1:11434/v1",
+            apiKey = "ollama",
+            apiFormat = "OPENAI",
+            defaultModelId = "qwen2.5-coder:7b",
+            availableModelsCsv = "qwen2.5-coder:7b,deepseek-coder-v2:16b,llama3.2:3b",
+            mappedTier = "haiku",
+            isEnabled = true,
+            isFreeTier = true,
+            signupHint = "Local Termux or LAN Ollama instance",
+            sortOrder = 7
+        )
+    )
+
+    fun defaultRepoBookmark(): RepoBookmarkEntity = RepoBookmarkEntity(
+        id = "alishahryar1/free-claude-code",
+        owner = "alishahryar1",
+        repo = "free-claude-code",
+        defaultBranch = "main",
+        description = "Use Claude Code & coding harnesses with free/local AI providers via local proxy routing"
+    )
+}
