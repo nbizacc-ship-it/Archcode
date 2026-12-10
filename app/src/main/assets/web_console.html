@@ -123,7 +123,7 @@
       font-size: 13px;
     }
     .modal-backdrop {
-      position: fixed; inset: 0; background: rgba(0,0,0,0.65);
+      position: fixed; inset: 0; background: rgba(0,0,0,0.65); z-index: 999;
       display: none; align-items: center; justify-content: center; padding: 16px;
     }
     .modal-backdrop.open { display: flex; }
@@ -272,6 +272,12 @@
         if (!res.ok) {
           const errText = await res.text();
           assistantBody.textContent = "Error " + res.status + ": " + errText;
+          const btn = document.createElement("button");
+          btn.className = "secondary";
+          btn.style.marginTop = "8px";
+          btn.textContent = "Open Provider Keys";
+          btn.onclick = openKeys;
+          assistantBody.parentElement.appendChild(btn);
           streaming = false;
           document.getElementById("sendBtn").disabled = false;
           return;
@@ -297,6 +303,12 @@
               } else if (evt.type === "error" && evt.error) {
                 acc += "\n[Error] " + (evt.error.message || JSON.stringify(evt.error));
                 assistantBody.textContent = acc;
+                const btn = document.createElement("button");
+                btn.className = "secondary";
+                btn.style.marginTop = "8px";
+                btn.textContent = "Open Provider Keys";
+                btn.onclick = openKeys;
+                assistantBody.parentElement.appendChild(btn);
               }
             } catch (_) {}
           }
@@ -324,16 +336,22 @@
       providers.forEach(p => {
         const row = document.createElement("div");
         row.className = "provider-row";
+        const isZeroKey = p.id === "pollinations" || (p.id === "sandbox_gemini" && p.hasKey);
+        const badgeText = isZeroKey ? "ZERO-KEY READY" : (p.id === "ollama" ? "LOCAL :11434" : (p.hasKey ? "KEY SET" : "OPTIONAL KEY"));
+        const badgeClass = (isZeroKey || p.hasKey) && p.id !== "ollama" ? "ok" : "warn";
+        const keyControls = (p.id === "pollinations" || p.id === "sandbox_gemini")
+          ? `<div style="font-size:11px;color:var(--green);">Zero-key engine active (no API key required).</div>`
+          : `<div style="display:flex;gap:6px;">
+              <input type="password" placeholder="Optional free API key..." id="key_${p.id}" style="flex:1;" />
+              <button class="primary" onclick="saveKey('${p.id}')">Save</button>
+            </div>`;
         row.innerHTML = `
           <div class="provider-head">
             <strong>${p.name} (${p.shortTag})</strong>
-            <span class="badge ${p.hasKey ? 'ok' : 'warn'}">${p.hasKey ? 'KEY SET' : 'NEEDS KEY'}</span>
+            <span class="badge ${badgeClass}">${badgeText}</span>
           </div>
           <div style="font-size:11px;color:var(--muted);">${p.signupHint}</div>
-          <div style="display:flex;gap:6px;">
-            <input type="password" placeholder="Paste API key..." id="key_${p.id}" style="flex:1;" />
-            <button class="primary" onclick="saveKey('${p.id}')">Save</button>
-          </div>
+          ${keyControls}
         `;
         list.appendChild(row);
       });

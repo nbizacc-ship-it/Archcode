@@ -40,8 +40,8 @@ object DefaultRepoSeed {
     fun defaultProviders(): List<ProviderConfigEntity> = listOf(
         ProviderConfigEntity(
             id = "sandbox_gemini",
-            name = "Sandbox AI (Zero-Key)",
-            shortTag = "AI",
+            name = "Built-in Gemini (Zero-Key)",
+            shortTag = "GEM0",
             baseUrl = "firebase://ai_logic",
             apiKey = "zero-key",
             apiFormat = "FIREBASE_AI",
@@ -50,7 +50,22 @@ object DefaultRepoSeed {
             mappedTier = "sonnet",
             isEnabled = true,
             isFreeTier = true,
-            signupHint = "Built-in zero-key AI for sandbox & Chrome localhost",
+            signupHint = "Built-in zero-key Gemini (included in AI Studio APK builds)",
+            sortOrder = -2
+        ),
+        ProviderConfigEntity(
+            id = "pollinations",
+            name = "Pollinations AI (Zero-Key)",
+            shortTag = "FREE",
+            baseUrl = "https://text.pollinations.ai/openai",
+            apiKey = "zero-key",
+            apiFormat = "OPENAI_DIRECT",
+            defaultModelId = "openai-fast",
+            availableModelsCsv = "openai-fast,gpt-oss-20b,openai",
+            mappedTier = "haiku",
+            isEnabled = true,
+            isFreeTier = true,
+            signupHint = "No API key required (~1 msg/45s per IP on free anonymous tier)",
             sortOrder = -1
         ),
         ProviderConfigEntity(

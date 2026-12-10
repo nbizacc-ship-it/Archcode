@@ -9,10 +9,11 @@ import org.junit.Test
 
 class ExampleUnitTest {
     @Test
-    fun twelvePreloadedAnimatedWidgetsAreRegistered() {
-        assertEquals(12, RiceWidgetId.entries.size)
+    fun preloadedAnimatedWidgetsIncludeCrabLiveCodeAndLakesideAscii() {
+        assertEquals(13, RiceWidgetId.entries.size)
         assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.CRAB_MASCOT })
         assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.LIVE_CODE })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.LAKESIDE_ASCII })
     }
 
     @Test
@@ -39,6 +40,7 @@ class ExampleUnitTest {
         val providers = DefaultRepoSeed.defaultProviders()
         assertEquals("alishahryar1/free-claude-code", bookmark.id)
         assertTrue(providers.any { it.id == "sandbox_gemini" && it.apiFormat == "FIREBASE_AI" })
+        assertTrue(providers.any { it.id == "pollinations" && it.apiFormat == "OPENAI_DIRECT" && it.isFreeTier })
         assertTrue(providers.any { it.id == "openrouter" && it.isFreeTier })
         assertTrue(providers.any { it.id == "nvidia_nim" && it.isFreeTier })
     }

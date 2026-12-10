@@ -1,7 +1,9 @@
 package com.example.data.network
 
+import android.content.Context
 import android.util.Log
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -36,7 +38,19 @@ private val TRANSIENT_PHRASES = listOf(
     "deadline exceeded"
 )
 
-class SandboxGeminiProvider {
+class SandboxGeminiProvider(private val context: Context) {
+
+    private fun ensureFirebaseReady(): Boolean {
+        return try {
+            if (FirebaseApp.getApps(context).isEmpty()) {
+                FirebaseApp.initializeApp(context)
+            }
+            FirebaseApp.getApps(context).isNotEmpty()
+        } catch (e: Exception) {
+            Log.e(TAG, "FirebaseApp initialization failed", e)
+            false
+        }
+    }
 
     private fun buildModel(
         modelName: String,
@@ -74,6 +88,17 @@ class SandboxGeminiProvider {
         systemPrompt: String,
         turns: List<SimpleChatTurn>
     ): Flow<StreamChunkEvent> = flow {
+        if (!ensureFirebaseReady()) {
+            emit(
+                StreamChunkEvent.Error(
+                    "Built-in Sandbox AI is not bundled in this GitHub build (missing google-services.json). " +
+                        "Tap 'Provider Keys' to paste a free API key (e.g. OpenRouter, Groq, NVIDIA NIM, or Google AI Studio), " +
+                        "or download the APK via AI Studio → Settings → Generate APK."
+                )
+            )
+            return@flow
+        }
+
         val normalizedPrimary = when {
             requestedModel.contains("3.5-flash-lite", ignoreCase = true) -> "gemini-3.5-flash-lite"
             requestedModel.contains("3.8-flash", ignoreCase = true) -> "gemini-3.8-flash"
@@ -96,7 +121,7 @@ class SandboxGeminiProvider {
             content(role) { text(turn.content) }
         }
 
-        var inTokens = (turns.sumOf { it.content.length } / 4).coerceAtLeast(1)
+        val inTokens = (turns.sumOf { it.content.length } / 4).coerceAtLeast(1)
         var outChars = 0
 
         suspend fun runStream(model: GenerativeModel) {
@@ -144,7 +169,13 @@ class SandboxGeminiProvider {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Sandbox Gemini failed", e)
-            emit(StreamChunkEvent.Error(e.localizedMessage ?: "Sandbox Gemini request failed."))
+            val msg = e.localizedMessage ?: "Sandbox Gemini request failed."
+            val friendly = if (msg.contains("403") || msg.contains("App Check", ignoreCase = true)) {
+                "Sandbox AI App Check is restricted outside the AI Studio emulator. Tap 'Provider Keys' to add a free OpenRouter, Groq, or Google AI Studio API key."
+            } else {
+                msg
+            }
+            emit(StreamChunkEvent.Error(friendly))
         }
     }
 }

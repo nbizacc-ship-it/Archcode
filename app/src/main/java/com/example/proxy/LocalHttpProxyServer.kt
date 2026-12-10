@@ -37,7 +37,7 @@ class LocalHttpProxyServer(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val db = AppDatabase.getInstance(context)
-    private val sandboxGemini = SandboxGeminiProvider()
+    private val sandboxGemini = SandboxGeminiProvider(context.applicationContext)
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
 
@@ -88,6 +88,13 @@ class LocalHttpProxyServer(
         scope.cancel()
     }
 
+    private fun isFirebaseReady(): Boolean = runCatching {
+        if (com.google.firebase.FirebaseApp.getApps(context).isEmpty()) {
+            com.google.firebase.FirebaseApp.initializeApp(context)
+        }
+        com.google.firebase.FirebaseApp.getApps(context).isNotEmpty()
+    }.getOrDefault(false)
+
     private suspend fun handleClient(socket: Socket) {
         socket.use { s ->
             s.soTimeout = 90_000
@@ -122,20 +129,25 @@ class LocalHttpProxyServer(
                 request.method == "GET" && request.path == "/v1/models" -> {
                     val providers = db.providerConfigDao().getAllOnce().filter { it.isEnabled }
                     val dataArr = JSONArray()
-                    providers.firstOrNull { it.apiFormat == "FIREBASE_AI" }?.let { sb ->
-                        sb.availableModelsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { modelId ->
-                            dataArr.put(JSONObject().apply {
-                                put("id", "${sb.id}/$modelId")
-                                put("object", "model")
-                                put("owned_by", sb.name)
-                                put("label", "AI (Zero-Key): $modelId")
-                            })
+                    val firebaseReady = isFirebaseReady()
+
+                    if (firebaseReady) {
+                        providers.firstOrNull { it.apiFormat == "FIREBASE_AI" }?.let { sb ->
+                            sb.availableModelsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { modelId ->
+                                dataArr.put(JSONObject().apply {
+                                    put("id", "${sb.id}/$modelId")
+                                    put("object", "model")
+                                    put("owned_by", sb.name)
+                                    put("label", "Gemini (Zero-Key): $modelId")
+                                })
+                            }
                         }
                     }
+
                     listOf(
-                        "claude-sonnet-4-20250514" to "Claude Sonnet Tier (Auto-Routed)",
-                        "claude-opus-4-20250514" to "Claude Opus Tier (Auto-Routed)",
-                        "claude-3-5-haiku-20241022" to "Claude Haiku Tier (Auto-Routed)"
+                        "claude-sonnet-4-20250514" to "Claude Sonnet Tier (Auto Zero-Key)",
+                        "claude-opus-4-20250514" to "Claude Opus Tier (Auto Zero-Key)",
+                        "claude-3-5-haiku-20241022" to "Claude Haiku Tier (Auto Zero-Key)"
                     ).forEach { (id, label) ->
                         dataArr.put(JSONObject().apply {
                             put("id", id)
@@ -144,7 +156,19 @@ class LocalHttpProxyServer(
                             put("label", label)
                         })
                     }
-                    providers.filter { it.apiFormat != "FIREBASE_AI" }.forEach { p ->
+
+                    providers.firstOrNull { it.id == "pollinations" }?.let { pol ->
+                        pol.availableModelsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { modelId ->
+                            dataArr.put(JSONObject().apply {
+                                put("id", "${pol.id}/$modelId")
+                                put("object", "model")
+                                put("owned_by", pol.name)
+                                put("label", "Pollinations (Zero-Key): $modelId")
+                            })
+                        }
+                    }
+
+                    providers.filter { it.apiFormat != "FIREBASE_AI" && it.id != "pollinations" }.forEach { p ->
                         p.availableModelsCsv.split(",")
                             .map { it.trim() }
                             .filter { it.isNotEmpty() }
@@ -153,10 +177,29 @@ class LocalHttpProxyServer(
                                     put("id", "${p.id}/$modelId")
                                     put("object", "model")
                                     put("owned_by", p.name)
-                                    put("label", "${p.shortTag}: $modelId${if (p.apiKey.isBlank() && p.id != "ollama") " (needs key)" else ""}")
+                                    val suffix = when {
+                                        p.id == "ollama" -> " (requires local Ollama :11434)"
+                                        p.apiKey.isBlank() || p.apiKey == "zero-key" -> " (needs free key)"
+                                        else -> " (KEY READY)"
+                                    }
+                                    put("label", "${p.shortTag}: $modelId$suffix")
                                 })
                             }
                     }
+
+                    if (!firebaseReady) {
+                        providers.firstOrNull { it.apiFormat == "FIREBASE_AI" }?.let { sb ->
+                            sb.availableModelsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { modelId ->
+                                dataArr.put(JSONObject().apply {
+                                    put("id", "${sb.id}/$modelId")
+                                    put("object", "model")
+                                    put("owned_by", sb.name)
+                                    put("label", "Gemini (auto-fallback active): $modelId")
+                                })
+                            }
+                        }
+                    }
+
                     val resp = JSONObject().apply {
                         put("object", "list")
                         put("data", dataArr)
@@ -167,6 +210,7 @@ class LocalHttpProxyServer(
 
                 request.method == "GET" && request.path == "/api/providers" -> {
                     val providers = db.providerConfigDao().getAllOnce()
+                    val firebaseReady = isFirebaseReady()
                     val arr = JSONArray()
                     providers.forEach { p ->
                         arr.put(JSONObject().apply {
@@ -179,7 +223,13 @@ class LocalHttpProxyServer(
                             put("isEnabled", p.isEnabled)
                             put("isFreeTier", p.isFreeTier)
                             put("signupHint", p.signupHint)
-                            put("hasKey", p.apiFormat == "FIREBASE_AI" || p.apiKey.isNotBlank() || p.id == "ollama")
+                            val ready = when {
+                                p.apiFormat == "FIREBASE_AI" -> firebaseReady
+                                p.id == "pollinations" -> true
+                                p.id == "ollama" -> true
+                                else -> p.apiKey.isNotBlank() && p.apiKey != "zero-key"
+                            }
+                            put("hasKey", ready)
                         })
                     }
                     writeJson(output, 200, arr.toString())
@@ -221,7 +271,7 @@ class LocalHttpProxyServer(
             return
         }
 
-        val requestedModel = reqJson.optString("model", "gemini-4-hydrogen")
+        val requestedModel = reqJson.optString("model", "claude-sonnet-4-20250514")
         val stream = reqJson.optBoolean("stream", false)
         val providers = db.providerConfigDao().getAllOnce().filter { it.isEnabled }
         val (provider, targetModel) = resolveProviderAndModel(requestedModel, providers)
@@ -235,14 +285,21 @@ class LocalHttpProxyServer(
             return
         }
 
-        // Route built-in Zero-Key Sandbox AI via Firebase AI Logic
+        // Route built-in Zero-Key Gemini (with automatic failover to Zero-Key Pollinations if unavailable)
         if (provider.apiFormat == "FIREBASE_AI") {
-            handleFirebaseAiRoute(reqJson, isAnthropicFormat, stream, targetModel, output, request.path)
+            val zeroKeyFallback = providers.firstOrNull { it.id == "pollinations" && it.isEnabled }
+            if (!isFirebaseReady() && zeroKeyFallback != null) {
+                ProxyRuntimeManager.appendLog("POST", request.path, "Firebase unavailable -> routing via Pollinations Zero-Key")
+                forwardToOpenAiProvider(reqJson, isAnthropicFormat, stream, zeroKeyFallback, zeroKeyFallback.defaultModelId, output, request.path)
+                return
+            }
+            handleFirebaseAiRoute(reqJson, isAnthropicFormat, stream, targetModel, zeroKeyFallback, output, request.path)
             return
         }
 
-        if (provider.apiKey.isBlank() && provider.id != "ollama") {
-            val hintMsg = "Provider '${provider.name}' requires a free API key (${provider.signupHint}), or switch to Sandbox AI (Zero-Key)."
+        val isKeylessProvider = provider.id == "ollama" || provider.id == "pollinations" || provider.apiFormat == "OPENAI_DIRECT"
+        if (!isKeylessProvider && (provider.apiKey.isBlank() || provider.apiKey == "zero-key")) {
+            val hintMsg = "Provider '${provider.name}' requires a free API key (${provider.signupHint}), or switch to a Zero-Key model (Pollinations / Claude Auto Zero-Key)."
             ProxyRuntimeManager.appendLog("POST", request.path, "Missing key for ${provider.shortTag}", isError = true)
             writeJson(
                 output,
@@ -252,20 +309,36 @@ class LocalHttpProxyServer(
             return
         }
 
+        forwardToOpenAiProvider(reqJson, isAnthropicFormat, stream, provider, targetModel, output, request.path)
+    }
+
+    private fun forwardToOpenAiProvider(
+        reqJson: JSONObject,
+        isAnthropicFormat: Boolean,
+        stream: Boolean,
+        provider: ProviderConfigEntity,
+        targetModel: String,
+        output: OutputStream,
+        path: String
+    ) {
         val openAiPayload = if (isAnthropicFormat) {
             convertAnthropicToOpenAi(reqJson, targetModel)
         } else {
             JSONObject(reqJson.toString()).apply { put("model", targetModel) }
         }
 
-        val targetUrl = "${provider.baseUrl.trimEnd('/')}/chat/completions"
+        val targetUrl = if (provider.apiFormat == "OPENAI_DIRECT") {
+            provider.baseUrl.trimEnd('/')
+        } else {
+            "${provider.baseUrl.trimEnd('/')}/chat/completions"
+        }
         val startTime = System.currentTimeMillis()
         val okReqBuilder = Request.Builder()
             .url(targetUrl)
             .addHeader("Content-Type", "application/json")
             .post(openAiPayload.toString().toRequestBody("application/json".toMediaType()))
 
-        if (provider.apiKey.isNotBlank()) {
+        if (provider.apiKey.isNotBlank() && provider.apiKey != "zero-key") {
             okReqBuilder.addHeader("Authorization", "Bearer ${provider.apiKey}")
         }
         if (provider.id == "openrouter") {
@@ -280,9 +353,17 @@ class LocalHttpProxyServer(
 
                 if (!resp.isSuccessful) {
                     val errBody = resp.body?.string().orEmpty()
+                    val parsedMsg = runCatching {
+                        JSONObject(errBody).optJSONObject("error")?.optString("message")
+                    }.getOrNull()?.takeIf { it.isNotBlank() } ?: errBody
+                    val friendly = if (provider.id == "pollinations" && resp.code == 402) {
+                        "Pollinations free zero-key tier limit reached (1 reply / 45s per IP). Wait a moment and resend, or add a free OpenRouter/Groq key for rapid bursts."
+                    } else {
+                        "${provider.name} (${resp.code}): $parsedMsg"
+                    }
                     ProxyRuntimeManager.appendLog(
                         "POST",
-                        request.path,
+                        path,
                         "${provider.shortTag}/$targetModel HTTP ${resp.code}",
                         isError = true
                     )
@@ -291,7 +372,7 @@ class LocalHttpProxyServer(
                         resp.code,
                         JSONObject().put(
                             "error",
-                            JSONObject().put("type", "upstream_error").put("message", "${provider.name} (${resp.code}): $errBody")
+                            JSONObject().put("type", "upstream_error").put("message", friendly)
                         ).toString()
                     )
                     return
@@ -299,7 +380,7 @@ class LocalHttpProxyServer(
 
                 ProxyRuntimeManager.appendLog(
                     "POST",
-                    request.path,
+                    path,
                     "${provider.shortTag}/$targetModel · ${latency}ms"
                 )
 
@@ -320,7 +401,7 @@ class LocalHttpProxyServer(
                 }
             }
         } catch (e: Exception) {
-            ProxyRuntimeManager.appendLog("POST", request.path, "Upstream failed: ${e.message}", isError = true)
+            ProxyRuntimeManager.appendLog("POST", path, "Upstream failed: ${e.message}", isError = true)
             writeJson(
                 output,
                 502,
@@ -334,6 +415,7 @@ class LocalHttpProxyServer(
         isAnthropicFormat: Boolean,
         stream: Boolean,
         targetModel: String,
+        zeroKeyFallback: ProviderConfigEntity?,
         output: OutputStream,
         path: String
     ) {
@@ -342,53 +424,60 @@ class LocalHttpProxyServer(
         val startTime = System.currentTimeMillis()
 
         if (stream) {
-            val headers = "HTTP/1.1 200 OK\r\n" +
-                "Content-Type: text/event-stream; charset=utf-8\r\n" +
-                "Cache-Control: no-cache\r\n" +
-                "Access-Control-Allow-Origin: *\r\n" +
-                "Connection: close\r\n\r\n"
-            output.write(headers.toByteArray(StandardCharsets.UTF_8))
-            output.flush()
-
             val msgId = "msg_${UUID.randomUUID().toString().take(12)}"
+            var headersSent = false
+            fun ensureSseStarted() {
+                if (headersSent) return
+                headersSent = true
+                val headers = "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: text/event-stream; charset=utf-8\r\n" +
+                    "Cache-Control: no-cache\r\n" +
+                    "Access-Control-Allow-Origin: *\r\n" +
+                    "Connection: close\r\n\r\n"
+                output.write(headers.toByteArray(StandardCharsets.UTF_8))
+                output.flush()
+                if (isAnthropicFormat) {
+                    output.write(
+                        ("event: message_start\ndata: " + JSONObject().put("type", "message_start").put(
+                            "message",
+                            JSONObject()
+                                .put("id", msgId)
+                                .put("type", "message")
+                                .put("role", "assistant")
+                                .put("model", targetModel)
+                                .put("content", JSONArray())
+                                .put("usage", JSONObject().put("input_tokens", 0).put("output_tokens", 0))
+                        ) + "\n\n").toByteArray(StandardCharsets.UTF_8)
+                    )
+                    output.write(
+                        ("event: content_block_start\ndata: " + JSONObject()
+                            .put("type", "content_block_start")
+                            .put("index", 0)
+                            .put("content_block", JSONObject().put("type", "text").put("text", "")) + "\n\n")
+                            .toByteArray(StandardCharsets.UTF_8)
+                    )
+                    output.flush()
+                }
+            }
             fun sendAnthropicEvent(event: String, data: JSONObject) {
+                ensureSseStarted()
                 output.write("event: $event\ndata: $data\n\n".toByteArray(StandardCharsets.UTF_8))
                 output.flush()
-            }
-
-            if (isAnthropicFormat) {
-                sendAnthropicEvent(
-                    "message_start",
-                    JSONObject().put("type", "message_start").put(
-                        "message",
-                        JSONObject()
-                            .put("id", msgId)
-                            .put("type", "message")
-                            .put("role", "assistant")
-                            .put("model", targetModel)
-                            .put("content", JSONArray())
-                            .put("usage", JSONObject().put("input_tokens", 0).put("output_tokens", 0))
-                    )
-                )
-                sendAnthropicEvent(
-                    "content_block_start",
-                    JSONObject()
-                        .put("type", "content_block_start")
-                        .put("index", 0)
-                        .put("content_block", JSONObject().put("type", "text").put("text", ""))
-                )
             }
 
             var inTokens = 0
             var outTokens = 0
             var firstTokenRecorded = false
+            var failOverToPollinations = false
+
             sandboxGemini.streamChat(targetModel, systemText, turns).collect { evt ->
-                if (!firstTokenRecorded) {
+                if (!firstTokenRecorded && evt is StreamChunkEvent.TextDelta) {
                     firstTokenRecorded = true
                     ProxyRuntimeManager.recordLatency(System.currentTimeMillis() - startTime)
                 }
                 when (evt) {
                     is StreamChunkEvent.TextDelta -> {
+                        ensureSseStarted()
                         if (isAnthropicFormat) {
                             sendAnthropicEvent(
                                 "content_block_delta",
@@ -421,24 +510,36 @@ class LocalHttpProxyServer(
                         outTokens = evt.outputTokens
                     }
                     is StreamChunkEvent.Error -> {
-                        ProxyRuntimeManager.appendLog("POST", path, "AI/${targetModel}: ${evt.message}", isError = true)
-                        if (isAnthropicFormat) {
-                            sendAnthropicEvent(
-                                "error",
-                                JSONObject().put("type", "error")
-                                    .put("error", JSONObject().put("type", "api_error").put("message", evt.message))
-                            )
+                        if (!headersSent && zeroKeyFallback != null) {
+                            failOverToPollinations = true
                         } else {
-                            output.write(
-                                "data: ${JSONObject().put("error", JSONObject().put("message", evt.message))}\n\n"
-                                    .toByteArray(StandardCharsets.UTF_8)
-                            )
-                            output.flush()
+                            ProxyRuntimeManager.appendLog("POST", path, "AI/$targetModel: ${evt.message}", isError = true)
+                            ensureSseStarted()
+                            if (isAnthropicFormat) {
+                                sendAnthropicEvent(
+                                    "error",
+                                    JSONObject().put("type", "error")
+                                        .put("error", JSONObject().put("type", "api_error").put("message", evt.message))
+                                )
+                            } else {
+                                output.write(
+                                    "data: ${JSONObject().put("error", JSONObject().put("message", evt.message))}\n\n"
+                                        .toByteArray(StandardCharsets.UTF_8)
+                                )
+                                output.flush()
+                            }
                         }
                     }
                 }
             }
 
+            if (failOverToPollinations && zeroKeyFallback != null) {
+                ProxyRuntimeManager.appendLog("POST", path, "Gemini restricted -> auto failover to Pollinations Zero-Key")
+                forwardToOpenAiProvider(reqJson, isAnthropicFormat, true, zeroKeyFallback, zeroKeyFallback.defaultModelId, output, path)
+                return
+            }
+
+            ensureSseStarted()
             if (isAnthropicFormat) {
                 sendAnthropicEvent("content_block_stop", JSONObject().put("type", "content_block_stop").put("index", 0))
                 sendAnthropicEvent(
@@ -469,6 +570,11 @@ class LocalHttpProxyServer(
                     is StreamChunkEvent.Error -> errMsg = evt.message
                     is StreamChunkEvent.ThinkingDelta -> Unit
                 }
+            }
+            if (errMsg != null && sb.isEmpty() && zeroKeyFallback != null) {
+                ProxyRuntimeManager.appendLog("POST", path, "Gemini restricted -> auto failover to Pollinations Zero-Key")
+                forwardToOpenAiProvider(reqJson, isAnthropicFormat, false, zeroKeyFallback, zeroKeyFallback.defaultModelId, output, path)
+                return
             }
             ProxyRuntimeManager.recordLatency(System.currentTimeMillis() - startTime)
             if (errMsg != null && sb.isEmpty()) {
@@ -563,8 +669,11 @@ class LocalHttpProxyServer(
             if (direct != null) return direct to rest
         }
 
+        val firebaseReady = isFirebaseReady()
         val readyPool = providers.filter {
-            it.apiFormat == "FIREBASE_AI" || it.apiKey.isNotBlank()
+            (it.apiFormat == "FIREBASE_AI" && firebaseReady) ||
+                it.id == "pollinations" ||
+                (it.apiKey.isNotBlank() && it.apiKey != "zero-key" && it.id != "ollama")
         }
         val pool = readyPool.ifEmpty { providers }
 
@@ -573,8 +682,11 @@ class LocalHttpProxyServer(
         }
         if (exactModelOwner != null) return exactModelOwner to requestedModel
 
-        // Auto-route Claude Code tier names across ready providers (prioritizing external keyed providers first, then zero-key Sandbox AI)
-        val externalReady = readyPool.filter { it.apiFormat != "FIREBASE_AI" }
+        // Auto-route Claude Code tier names across ready providers:
+        // 1) User-keyed external providers -> 2) Built-in Gemini Zero-Key -> 3) Pollinations Zero-Key
+        val externalReady = readyPool.filter {
+            it.apiFormat != "FIREBASE_AI" && it.id != "pollinations" && it.id != "ollama"
+        }
         val tier = when {
             requestedModel.contains("opus", ignoreCase = true) -> "opus"
             requestedModel.contains("haiku", ignoreCase = true) -> "haiku"
@@ -583,6 +695,7 @@ class LocalHttpProxyServer(
         val chosen = externalReady.firstOrNull { it.mappedTier.equals(tier, ignoreCase = true) }
             ?: externalReady.firstOrNull()
             ?: readyPool.firstOrNull { it.apiFormat == "FIREBASE_AI" }
+            ?: readyPool.firstOrNull { it.id == "pollinations" }
             ?: pool.firstOrNull()
         return chosen to (chosen?.defaultModelId ?: requestedModel)
     }

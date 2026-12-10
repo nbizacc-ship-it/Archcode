@@ -51,6 +51,7 @@ enum class RiceWidgetId(
     val category: String
 ) {
     CRAB_MASCOT("crab_mascot", "Claude Crab", "Animated scuttle, blink & code claws", "Mascot"),
+    LAKESIDE_ASCII("lakeside_ascii", "Lakeside ASCII", "Seasonal willow swing, lake & live code", "Scenic"),
     LIVE_CODE("live_code", "Live Code Stream", "Typewriter syntax-highlighted buffer", "Code"),
     ARCH_FETCH("arch_fetch", "ArchFetch Info", "Neofetch ASCII crest & runtime telemetry", "System"),
     MATRIX_RAIN("matrix_rain", "Matrix Glyphs", "Cascading terminal hex & katakana rain", "Ambient"),

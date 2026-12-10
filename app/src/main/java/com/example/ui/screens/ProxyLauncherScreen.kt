@@ -458,7 +458,13 @@ fun ProxyLauncherScreen(
         }
 
         items(providers, key = { it.id }) { provider ->
-            val hasKey = provider.apiFormat == "FIREBASE_AI" || provider.apiKey.isNotBlank() || provider.id == "ollama"
+            val hasKey = when {
+                provider.apiFormat == "FIREBASE_AI" ->
+                    remember(provider.id) { com.google.firebase.FirebaseApp.getApps(context).isNotEmpty() }
+                provider.id == "pollinations" -> true
+                provider.id == "ollama" -> false
+                else -> provider.apiKey.isNotBlank() && provider.apiKey != "zero-key"
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

@@ -642,9 +642,19 @@ fun ModelSwitcherBottomSheet(
                                     fontWeight = FontWeight.Bold,
                                     color = tokens.secondaryAccent
                                 )
-                                val ready = prov.apiFormat == "FIREBASE_AI" || prov.apiKey.isNotBlank() || prov.id == "ollama"
+                                val context = androidx.compose.ui.platform.LocalContext.current
+                                val firebaseReady = remember {
+                                    runCatching { com.google.firebase.FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
+                                }
+                                val isZeroKey = prov.id == "pollinations" || (prov.apiFormat == "FIREBASE_AI" && firebaseReady)
+                                val ready = isZeroKey || (prov.apiKey.isNotBlank() && prov.apiKey != "zero-key" && prov.id != "ollama")
                                 Text(
-                                    text = if (prov.apiFormat == "FIREBASE_AI") "ZERO-KEY READY" else if (ready) "READY" else "NEEDS KEY",
+                                    text = when {
+                                        isZeroKey -> "ZERO-KEY READY"
+                                        prov.id == "ollama" -> "LOCAL :11434"
+                                        ready -> "READY"
+                                        else -> "NEEDS KEY"
+                                    },
                                     fontFamily = tokens.codeFont,
                                     fontSize = 10.sp,
                                     color = if (ready) tokens.statusGreen else tokens.statusAmber

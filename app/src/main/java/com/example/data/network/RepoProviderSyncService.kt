@@ -29,9 +29,16 @@ class RepoProviderSyncService(context: Context) {
         val count = db.providerConfigDao().count()
         if (count == 0) {
             db.providerConfigDao().upsertAll(DefaultRepoSeed.defaultProviders())
-        } else if (db.providerConfigDao().getById("sandbox_gemini") == null) {
-            DefaultRepoSeed.defaultProviders().firstOrNull { it.id == "sandbox_gemini" }?.let {
-                db.providerConfigDao().upsert(it)
+        } else {
+            if (db.providerConfigDao().getById("sandbox_gemini") == null) {
+                DefaultRepoSeed.defaultProviders().firstOrNull { it.id == "sandbox_gemini" }?.let {
+                    db.providerConfigDao().upsert(it)
+                }
+            }
+            if (db.providerConfigDao().getById("pollinations") == null) {
+                DefaultRepoSeed.defaultProviders().firstOrNull { it.id == "pollinations" }?.let {
+                    db.providerConfigDao().upsert(it)
+                }
             }
         }
         if (db.repoBookmarkDao().count() == 0) {

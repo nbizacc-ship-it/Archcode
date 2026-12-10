@@ -136,7 +136,7 @@ fun RiceStudioScreen(
                             color = tokens.textPrimary
                         )
                         Text(
-                            text = "Select Claude Crab, Live Code, or 10 other animated modules",
+                            text = "Select Claude Crab, Lakeside ASCII, Live Code, or 10 other modules",
                             fontFamily = tokens.uiFont,
                             fontSize = 11.5.sp,
                             color = tokens.textMuted

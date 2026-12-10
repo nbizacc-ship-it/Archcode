@@ -126,11 +126,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             syncService.ensureSeeded()
-            // If an unkeyed external provider was previously persisted, switch smoothly to zero-key Sandbox AI
+            val firebaseReady = runCatching {
+                com.google.firebase.FirebaseApp.getApps(getApplication()).isNotEmpty()
+            }.getOrDefault(false)
             val currentProv = db.providerConfigDao().getById(riceConfig.value.activeProviderId)
-            if (currentProv != null && currentProv.apiFormat != "FIREBASE_AI" && currentProv.apiKey.isBlank() && currentProv.id != "ollama") {
-                riceRepo.updateConfig {
-                    it.copy(activeProviderId = "sandbox_gemini", activeModelId = "gemini-4-hydrogen")
+            val needsZeroKeySwitch = currentProv == null ||
+                (currentProv.apiFormat == "FIREBASE_AI" && !firebaseReady) ||
+                (currentProv.apiFormat != "FIREBASE_AI" && currentProv.id != "pollinations" && currentProv.id != "ollama" && currentProv.apiKey.isBlank())
+            if (needsZeroKeySwitch) {
+                if (firebaseReady) {
+                    riceRepo.updateConfig {
+                        it.copy(activeProviderId = "sandbox_gemini", activeModelId = "gemini-4-hydrogen")
+                    }
+                } else {
+                    riceRepo.updateConfig {
+                        it.copy(activeProviderId = "pollinations", activeModelId = "openai-fast")
+                    }
                 }
             }
             val firstId = "session_default"

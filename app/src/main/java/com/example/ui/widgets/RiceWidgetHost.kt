@@ -76,7 +76,13 @@ fun RiceAnimatedWidget(
 ) {
     val tokens = LocalRiceTokens.current
     val shape = RoundedCornerShape(tokens.cornerRadius)
-    val heightDp = if (compactPreview) 84.dp else 98.dp
+    val isScenic = widgetId == RiceWidgetId.LAKESIDE_ASCII
+    val heightDp = when {
+        isScenic && compactPreview -> 118.dp
+        isScenic -> 244.dp
+        compactPreview -> 84.dp
+        else -> 98.dp
+    }
 
     Box(
         modifier = modifier
@@ -92,10 +98,13 @@ fun RiceAnimatedWidget(
                 }
             )
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .then(
+                if (isScenic) Modifier else Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+            )
     ) {
         when (widgetId) {
             RiceWidgetId.CRAB_MASCOT -> CrabMascotWidget(telemetry)
+            RiceWidgetId.LAKESIDE_ASCII -> LakesideAsciiWidget(telemetry, compactPreview = compactPreview)
             RiceWidgetId.LIVE_CODE -> LiveCodeStreamWidget(telemetry)
             RiceWidgetId.ARCH_FETCH -> ArchFetchWidget(telemetry)
             RiceWidgetId.MATRIX_RAIN -> MatrixRainWidget(telemetry)
