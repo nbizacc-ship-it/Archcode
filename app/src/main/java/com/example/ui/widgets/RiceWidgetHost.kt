@@ -77,9 +77,12 @@ fun RiceAnimatedWidget(
     val tokens = LocalRiceTokens.current
     val shape = RoundedCornerShape(tokens.cornerRadius)
     val isScenic = widgetId == RiceWidgetId.LAKESIDE_ASCII
+    val isAsciiArt = widgetId.category == "ASCII" || widgetId.category == "Scenic" || widgetId == RiceWidgetId.CAT_NAP || widgetId == RiceWidgetId.NYAN_PULSE
     val heightDp = when {
         isScenic && compactPreview -> 118.dp
         isScenic -> 244.dp
+        isAsciiArt && compactPreview -> 108.dp
+        isAsciiArt -> 124.dp
         compactPreview -> 84.dp
         else -> 98.dp
     }
@@ -99,12 +102,34 @@ fun RiceAnimatedWidget(
             )
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .then(
-                if (isScenic) Modifier else Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                if (isAsciiArt) Modifier else Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
             )
     ) {
         when (widgetId) {
             RiceWidgetId.CRAB_MASCOT -> CrabMascotWidget(telemetry)
             RiceWidgetId.LAKESIDE_ASCII -> LakesideAsciiWidget(telemetry, compactPreview = compactPreview)
+            RiceWidgetId.DONUT_3D -> Donut3dWidget(telemetry)
+            RiceWidgetId.ASCIIQUARIUM -> AsciiquariumWidget(telemetry)
+            RiceWidgetId.COZY_FIREPLACE -> CozyFireplaceWidget(telemetry)
+            RiceWidgetId.BONSAI_GROW -> BonsaiGrowWidget(telemetry)
+            RiceWidgetId.NEON_PIPES -> NeonPipesWidget(telemetry)
+            RiceWidgetId.CYBER_RAIN -> CyberRainWidget(telemetry)
+            RiceWidgetId.STARFIELD_WARP -> StarfieldWarpWidget(telemetry)
+            RiceWidgetId.SOLAR_ORBIT -> SolarOrbitWidget(telemetry)
+            RiceWidgetId.COFFEE_STEAM -> CoffeeSteamWidget(telemetry)
+            RiceWidgetId.CAT_NAP -> CatNapWidget(telemetry)
+            RiceWidgetId.GALAXY_DNA -> GalaxyDnaWidget(telemetry)
+            RiceWidgetId.RADAR_SWEEP -> RadarSweepWidget(telemetry)
+            RiceWidgetId.ROCKET_LAUNCH -> RocketLaunchWidget(telemetry)
+            RiceWidgetId.OCEAN_WAVES -> OceanWavesWidget(telemetry)
+            RiceWidgetId.CAMPFIRE_NIGHT -> CampfireNightWidget(telemetry)
+            RiceWidgetId.SNOW_GLOBE -> SnowGlobeWidget(telemetry)
+            RiceWidgetId.LIGHTNING_STORM -> LightningStormWidget(telemetry)
+            RiceWidgetId.VU_SPECTRUM -> VuSpectrumWidget(telemetry)
+            RiceWidgetId.HEARTBEAT_ECG -> HeartbeatEcgWidget(telemetry)
+            RiceWidgetId.DIGITAL_SAKURA -> DigitalSakuraWidget(telemetry)
+            RiceWidgetId.BLACK_HOLE -> BlackHoleWidget(telemetry)
+            RiceWidgetId.NYAN_PULSE -> NyanPulseWidget(telemetry)
             RiceWidgetId.LIVE_CODE -> LiveCodeStreamWidget(telemetry)
             RiceWidgetId.ARCH_FETCH -> ArchFetchWidget(telemetry)
             RiceWidgetId.MATRIX_RAIN -> MatrixRainWidget(telemetry)

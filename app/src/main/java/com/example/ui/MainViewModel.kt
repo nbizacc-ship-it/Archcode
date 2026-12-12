@@ -1,8 +1,19 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.agent.AgentConfig
+import com.example.agent.AgentRepository
+import com.example.agent.AgentSkill
+import com.example.agent.AgentToolCall
+import com.example.agent.AgentToolExecutor
+import com.example.agent.AgentToolLog
+import com.example.agent.AgentWorkspaceFile
+import com.example.agent.McpClientManager
+import com.example.agent.McpServerConfig
 import com.example.data.local.AppDatabase
 import com.example.data.local.ChatMessageEntity
 import com.example.data.local.ChatSessionEntity
@@ -67,12 +78,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val syncService = RepoProviderSyncService(application)
     private val proxyClient = AnthropicProxyClient()
     private val githubRepo = GitHubRepository()
+    private val agentRepo = AgentRepository(application)
+    private val mcpClient = McpClientManager()
 
     val riceConfig: StateFlow<RiceConfig> = riceRepo.riceConfigFlow.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         RiceConfig()
     )
+
+    val agentConfig: StateFlow<AgentConfig> = agentRepo.configFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        AgentConfig()
+    )
+
+    val agentToolLogs: StateFlow<List<AgentToolLog>> = AgentRepository.toolLogs
+
+    private val _workspaceFiles = MutableStateFlow<List<AgentWorkspaceFile>>(emptyList())
+    val workspaceFiles: StateFlow<List<AgentWorkspaceFile>> = _workspaceFiles.asStateFlow()
 
     val proxyState: StateFlow<ProxyRuntimeState> = ProxyRuntimeManager.state
 
@@ -159,6 +183,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _activeSessionId.value = firstId
             }
             loadRepo("alishahryar1", "free-claude-code")
+        }
+        viewModelScope.launch {
+            AgentRepository.workspaceVersion.collect {
+                refreshWorkspaceFiles()
+            }
         }
     }
 
@@ -614,6 +643,132 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return parsed.map { next ->
             viewModelScope.launch {
                 riceRepo.updateConfig { next }
+            }
+        }
+    }
+
+    // --- General-Purpose Agent Hub ---
+
+    private fun currentExecutor(): AgentToolExecutor =
+        AgentToolExecutor(getApplication(), riceConfig.value.proxyPort)
+
+    fun refreshWorkspaceFiles() {
+        _workspaceFiles.value = currentExecutor().listWorkspaceFiles()
+    }
+
+    fun updateAgentConfig(transform: (AgentConfig) -> AgentConfig) {
+        viewModelScope.launch {
+            agentRepo.updateConfig(transform)
+        }
+    }
+
+    fun toggleAgentSkill(skillId: String, enabled: Boolean) {
+        updateAgentConfig { cfg ->
+            cfg.copy(skills = cfg.skills.map { if (it.id == skillId) it.copy(isEnabled = enabled) else it })
+        }
+    }
+
+    fun addCustomSkill(name: String, description: String, instructions: String) {
+        val skill = AgentSkill(
+            id = "custom_${UUID.randomUUID().toString().take(6)}",
+            name = name,
+            source = "Custom Skill",
+            description = description.ifBlank { instructions.take(72) },
+            instructions = instructions,
+            isEnabled = true
+        )
+        updateAgentConfig { cfg -> cfg.copy(skills = cfg.skills + skill) }
+    }
+
+    fun deleteSkill(skillId: String) {
+        updateAgentConfig { cfg -> cfg.copy(skills = cfg.skills.filterNot { it.id == skillId }) }
+    }
+
+    fun toggleMcpServer(mcpId: String, enabled: Boolean) {
+        updateAgentConfig { cfg ->
+            cfg.copy(mcpServers = cfg.mcpServers.map { if (it.id == mcpId) it.copy(isEnabled = enabled) else it })
+        }
+    }
+
+    fun addMcpServer(name: String, url: String, authHeader: String, description: String) {
+        val srv = McpServerConfig(
+            id = "mcp_${UUID.randomUUID().toString().take(6)}",
+            name = name,
+            sourceRepo = "Custom HTTP MCP",
+            url = url,
+            authHeader = authHeader,
+            description = description.ifBlank { "Custom remote MCP endpoint" },
+            isBuiltIn = false,
+            isEnabled = true,
+            lastStatus = "Added (tap Test)"
+        )
+        updateAgentConfig { cfg -> cfg.copy(mcpServers = cfg.mcpServers + srv) }
+    }
+
+    fun deleteMcpServer(mcpId: String) {
+        updateAgentConfig { cfg -> cfg.copy(mcpServers = cfg.mcpServers.filterNot { it.id == mcpId && !it.isBuiltIn }) }
+    }
+
+    fun testMcpServer(mcpId: String, onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            val srv = agentConfig.value.mcpServers.firstOrNull { it.id == mcpId } ?: return@launch
+            mcpClient.discoverTools(srv)
+                .onSuccess { tools ->
+                    val names = tools.map { it.toolName }
+                    updateAgentConfig { cfg ->
+                        cfg.copy(mcpServers = cfg.mcpServers.map {
+                            if (it.id == mcpId) it.copy(discoveredTools = names, lastStatus = "Connected (${names.size} tools)", isEnabled = true) else it
+                        })
+                    }
+                    onResult("MCP connected: ${names.size} tools discovered")
+                }
+                .onFailure { err ->
+                    updateAgentConfig { cfg ->
+                        cfg.copy(mcpServers = cfg.mcpServers.map {
+                            if (it.id == mcpId) it.copy(lastStatus = "Error: ${err.message?.take(50)}") else it
+                        })
+                    }
+                    onResult("MCP test failed: ${err.message}")
+                }
+        }
+    }
+
+    fun runQuickPhoneCheck(onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            val out = currentExecutor().executeToolCall(
+                AgentToolCall("device_status", "{}"),
+                agentConfig.value
+            )
+            onResult(out.lines().take(4).joinToString(" "))
+        }
+    }
+
+    fun deleteWorkspaceFile(path: String) {
+        currentExecutor().deleteWorkspaceFile(path)
+        refreshWorkspaceFiles()
+    }
+
+    fun resetAgentDefaults() {
+        updateAgentConfig { AgentConfig() }
+    }
+
+    fun ensureProxyRunningAndOpenUrl(url: String) {
+        viewModelScope.launch {
+            if (url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")) {
+                if (proxyState.value.status != ProxyStatus.RUNNING) {
+                    startLocalProxy()
+                    var waited = 0
+                    while (proxyState.value.status != ProxyStatus.RUNNING && waited < 3500) {
+                        delay(200)
+                        waited += 200
+                    }
+                }
+            }
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                getApplication<Application>().startActivity(intent)
             }
         }
     }

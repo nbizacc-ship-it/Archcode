@@ -44,6 +44,7 @@ import com.example.ui.components.AdaptiveBottomDock
 import com.example.ui.components.AdaptiveSideRail
 import com.example.ui.components.AppRoutes
 import com.example.ui.components.WaybarStatusStrip
+import com.example.ui.screens.AgentStudioScreen
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.GitHubExplorerScreen
 import com.example.ui.screens.ModelSwitcherBottomSheet
@@ -81,6 +82,9 @@ fun ArchCodeApp(vm: MainViewModel = viewModel()) {
     val discoveredModels by vm.discoveredModels.collectAsStateWithLifecycle()
     val githubState by vm.githubState.collectAsStateWithLifecycle()
     val bookmarks by vm.bookmarks.collectAsStateWithLifecycle()
+    val agentConfig by vm.agentConfig.collectAsStateWithLifecycle()
+    val workspaceFiles by vm.workspaceFiles.collectAsStateWithLifecycle()
+    val agentToolLogs by vm.agentToolLogs.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -224,6 +228,28 @@ fun ArchCodeApp(vm: MainViewModel = viewModel()) {
                                     onDismissError = vm::clearChatError,
                                     onOpenRepos = { navigateTab(AppRoutes.REPOS) },
                                     onOpenProxy = { navigateTab(AppRoutes.PROXY) },
+                                    onNotify = ::showToast
+                                )
+                            }
+                            composable(AppRoutes.AGENT) {
+                                AgentStudioScreen(
+                                    agentConfig = agentConfig,
+                                    workspaceFiles = workspaceFiles,
+                                    toolLogs = agentToolLogs,
+                                    proxyPort = riceConfig.proxyPort,
+                                    onRefreshWorkspace = vm::refreshWorkspaceFiles,
+                                    onUpdateConfig = vm::updateAgentConfig,
+                                    onToggleSkill = vm::toggleAgentSkill,
+                                    onAddSkill = vm::addCustomSkill,
+                                    onDeleteSkill = vm::deleteSkill,
+                                    onToggleMcp = vm::toggleMcpServer,
+                                    onAddMcp = vm::addMcpServer,
+                                    onDeleteMcp = vm::deleteMcpServer,
+                                    onTestMcp = { id -> vm.testMcpServer(id, ::showToast) },
+                                    onRunPhoneTest = { vm.runQuickPhoneCheck(::showToast) },
+                                    onOpenLocalUrl = vm::ensureProxyRunningAndOpenUrl,
+                                    onDeleteWorkspaceFile = vm::deleteWorkspaceFile,
+                                    onResetDefaults = vm::resetAgentDefaults,
                                     onNotify = ::showToast
                                 )
                             }

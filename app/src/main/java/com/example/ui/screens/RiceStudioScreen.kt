@@ -80,6 +80,7 @@ fun RiceStudioScreen(
 
     var showDotfilesDialog by remember { mutableStateOf(false) }
     var showHexDialog by remember { mutableStateOf(false) }
+    var selectedCategory by remember { mutableStateOf("All") }
 
     LazyColumn(
         modifier = Modifier
@@ -127,7 +128,7 @@ fun RiceStudioScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Animated Widgets (${RiceWidgetId.entries.size} Preloaded)",
                             fontFamily = tokens.uiFont,
@@ -136,7 +137,7 @@ fun RiceStudioScreen(
                             color = tokens.textPrimary
                         )
                         Text(
-                            text = "Select Claude Crab, Lakeside ASCII, Live Code, or 10 other modules",
+                            text = "Claude Crab, Lakeside ASCII, 3D Donut, Asciiquarium, Fireplace + 30 more",
                             fontFamily = tokens.uiFont,
                             fontSize = 11.5.sp,
                             color = tokens.textMuted
@@ -148,8 +149,42 @@ fun RiceStudioScreen(
                     )
                 }
 
-                // 2-Column Grid of all 12 widgets
-                val chunked = RiceWidgetId.entries.chunked(2)
+                // Category filter chips for 35 widgets
+                val categories = remember {
+                    listOf("All") + RiceWidgetId.entries.map { it.category }.distinct()
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    categories.forEach { cat ->
+                        val isActive = selectedCategory == cat
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (isActive) tokens.accent.copy(alpha = 0.2f) else tokens.surfaceAlt)
+                                .border(1.dp, if (isActive) tokens.accent else tokens.border, RoundedCornerShape(999.dp))
+                                .clickable { selectedCategory = cat }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = cat,
+                                fontFamily = tokens.codeFont,
+                                fontSize = 10.5.sp,
+                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isActive) tokens.accent else tokens.textMuted
+                            )
+                        }
+                    }
+                }
+
+                val filteredWidgets = remember(selectedCategory) {
+                    if (selectedCategory == "All") RiceWidgetId.entries
+                    else RiceWidgetId.entries.filter { it.category == selectedCategory }
+                }
+                val chunked = filteredWidgets.chunked(2)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     chunked.forEach { pair ->
                         Row(

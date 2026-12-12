@@ -20,11 +20,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.PowerSettingsNew
@@ -40,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -62,12 +66,14 @@ data class NavDestination(
 object AppRoutes {
     const val PROXY = "proxy"
     const val CHAT = "chat"
+    const val AGENT = "agent"
     const val REPOS = "repos"
     const val RICE = "rice"
 
     val destinations = listOf(
         NavDestination(PROXY, "Proxy", Icons.Filled.PowerSettingsNew, Icons.Outlined.PowerSettingsNew, "nav_proxy"),
         NavDestination(CHAT, "Chat", Icons.Filled.Forum, Icons.Outlined.Forum, "nav_chat"),
+        NavDestination(AGENT, "Agent", Icons.Filled.Build, Icons.Outlined.Build, "nav_agent"),
         NavDestination(REPOS, "Repos", Icons.Filled.Code, Icons.Outlined.Code, "nav_repos"),
         NavDestination(RICE, "Rice", Icons.Filled.Tune, Icons.Outlined.Tune, "nav_rice")
     )
@@ -255,13 +261,14 @@ fun AdaptiveBottomDock(
                         imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
                         contentDescription = dest.label,
                         tint = if (selected) tokens.accent else tokens.textMuted,
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(17.dp)
                     )
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(Modifier.width(3.dp))
                     Text(
                         text = dest.label,
                         fontFamily = tokens.codeFont,
-                        fontSize = 11.5.sp,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                         color = if (selected) tokens.accent else tokens.textMuted
                     )
@@ -315,7 +322,13 @@ fun MarkdownMessageContent(
 ) {
     val tokens = LocalRiceTokens.current
     val clipboard = LocalClipboardManager.current
+    val uriHandler = LocalUriHandler.current
     val segments = parseMarkdownSegments(text)
+    val detectedLinks = Regex("""https?://[^\s)\]>'"`]+""").findAll(text)
+        .map { it.value.trimEnd('.', ',', ';', '!') }
+        .distinct()
+        .take(4)
+        .toList()
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         segments.forEach { seg ->
@@ -383,6 +396,48 @@ fun MarkdownMessageContent(
                                 color = tokens.textPrimary
                             )
                         }
+                    }
+                }
+            }
+        }
+        if (detectedLinks.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                detectedLinks.forEach { url ->
+                    val isLocal = url.contains("127.0.0.1") || url.contains("localhost")
+                    val label = if (isLocal) "Open Local Site (${url.substringAfter("/preview/", "preview")})" else "Open Link"
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(tokens.cornerRadius))
+                            .background(tokens.accent.copy(alpha = 0.16f))
+                            .border(1.dp, tokens.accent.copy(alpha = 0.7f), RoundedCornerShape(tokens.cornerRadius))
+                            .clickable {
+                                runCatching { uriHandler.openUri(url) }
+                                    .onFailure { onCopyCode("Link: $url") }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = label,
+                            tint = tokens.accent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = label,
+                            fontFamily = tokens.codeFont,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
