@@ -72,3 +72,24 @@ interface RepoBookmarkDao {
     @Query("SELECT COUNT(*) FROM repo_bookmarks")
     suspend fun count(): Int
 }
+
+@Dao
+interface TaskDao {
+    @Query("SELECT * FROM agent_tasks ORDER BY updatedAtMs DESC LIMIT 30")
+    fun observeRecentTasks(): Flow<List<AgentTaskEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTask(task: AgentTaskEntity)
+
+    @Query("DELETE FROM agent_tasks WHERE id = :taskId")
+    suspend fun deleteTask(taskId: String)
+
+    @Query("SELECT * FROM tool_execution_logs ORDER BY timestampMs DESC LIMIT 80")
+    fun observeRecentToolLogs(): Flow<List<ToolExecutionLogEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertToolLog(log: ToolExecutionLogEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCheckpoint(checkpoint: TaskCheckpointEntity)
+}

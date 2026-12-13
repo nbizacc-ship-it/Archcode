@@ -86,7 +86,8 @@ class SandboxGeminiProvider(private val context: Context) {
     fun streamChat(
         requestedModel: String,
         systemPrompt: String,
-        turns: List<SimpleChatTurn>
+        turns: List<SimpleChatTurn>,
+        attachedImage: android.graphics.Bitmap? = null
     ): Flow<StreamChunkEvent> = flow {
         if (!ensureFirebaseReady()) {
             emit(
@@ -126,7 +127,15 @@ class SandboxGeminiProvider(private val context: Context) {
 
         suspend fun runStream(model: GenerativeModel) {
             val chat = model.startChat(history = historyContent)
-            chat.sendMessageStream(lastUserText).collect { chunk ->
+            val flow = if (attachedImage != null) {
+                chat.sendMessageStream(content("user") {
+                    image(attachedImage)
+                    text(lastUserText)
+                })
+            } else {
+                chat.sendMessageStream(lastUserText)
+            }
+            flow.collect { chunk ->
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
                     outChars += delta.length

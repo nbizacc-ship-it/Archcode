@@ -1,0 +1,433 @@
+[
+  {
+    "name": "workspace_list",
+    "description": "List files and directories within the active workspace.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Workspace-relative directory; defaults to '.'."
+        },
+        "include_hidden": {
+          "type": "boolean",
+          "description": "Include hidden files when true."
+        },
+        "max_entries": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500,
+          "description": "Maximum entries to return."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "workspace_read",
+    "description": "Read a UTF-8 text file within the active workspace.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Workspace-relative file path."
+        },
+        "start_line": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optional 1-based first line."
+        },
+        "end_line": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optional inclusive last line."
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "workspace_write",
+    "description": "Create a new UTF-8 text file in the active workspace. Do not use to overwrite an existing file.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Workspace-relative destination path."
+        },
+        "content": {
+          "type": "string",
+          "description": "Complete file contents."
+        }
+      },
+      "required": [
+        "path",
+        "content"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "workspace_edit",
+    "description": "Replace an exact text span in an existing workspace file.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "old_text": {
+          "type": "string",
+          "description": "Exact existing text to replace."
+        },
+        "new_text": {
+          "type": "string",
+          "description": "Replacement text."
+        },
+        "replace_all": {
+          "type": "boolean",
+          "description": "Replace every exact match; default false."
+        }
+      },
+      "required": [
+        "path",
+        "old_text",
+        "new_text"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "workspace_glob",
+    "description": "Find workspace files using a glob pattern.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string",
+          "description": "For example '**/*.kt' or 'src/**/*.tsx'."
+        },
+        "base_path": {
+          "type": "string",
+          "description": "Workspace-relative search root; defaults to '.'."
+        },
+        "max_results": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "workspace_search",
+    "description": "Search text in workspace files. Returns matching paths and line numbers.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "base_path": {
+          "type": "string",
+          "description": "Workspace-relative search root; defaults to '.'."
+        },
+        "file_glob": {
+          "type": "string",
+          "description": "Optional file filter, such as '**/*.py'."
+        },
+        "case_sensitive": {
+          "type": "boolean"
+        },
+        "max_results": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "terminal_exec",
+    "description": "Run a project command inside the host's restricted workspace sandbox. Never execute on the Android host without an isolated runtime.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "Command to run in the configured sandbox."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Workspace-relative working directory; defaults to workspace root."
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120
+        },
+        "max_output_chars": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 20000
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "git_status",
+    "description": "Return the current Git branch and working-tree status for the active repository.",
+    "input_schema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "git_diff",
+    "description": "Return the Git diff for tracked and optionally untracked changes.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "staged": {
+          "type": "boolean",
+          "description": "When true, show staged changes only."
+        },
+        "include_untracked": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string",
+          "description": "Optional workspace-relative path filter."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "git_log",
+    "description": "Return recent Git commits for the active repository.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "git_commit",
+    "description": "Create a local Git commit from explicitly selected workspace paths. Host must present the staged diff and require confirmation before committing.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "description": "Explicit workspace-relative paths to stage."
+        }
+      },
+      "required": [
+        "message",
+        "paths"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "web_search",
+    "description": "Search the public web and return source titles, URLs, dates when available, and concise snippets.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 2
+        },
+        "recency_days": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Optional freshness window."
+        },
+        "domains": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional domain allowlist."
+        },
+        "max_results": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "web_fetch",
+    "description": "Fetch and extract readable content from a public HTTP(S) URL.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "max_chars": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 30000
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "preview_start",
+    "description": "Start a local development or static preview for a workspace project and return the actual reachable preview URL.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string",
+          "description": "Workspace-relative project directory."
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "static",
+            "vite",
+            "next",
+            "python"
+          ],
+          "description": "Preview type. Auto-detect only from project files."
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 65535
+        }
+      },
+      "required": [
+        "directory"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "preview_status",
+    "description": "Check whether a previously started local preview is still running.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "preview_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "preview_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "preview_stop",
+    "description": "Stop a preview process started by ArchCode.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "preview_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "preview_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_open",
+    "description": "Open a URL in the host-controlled browser and return the page title and visible text summary.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "wait_until": {
+          "type": "string",
+          "enum": [
+            "domcontentloaded",
+            "load",
+            "networkidle"
+          ]
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_screenshot",
+    "description": "Capture a screenshot of a page in a host-controlled browser session.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "full_page": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

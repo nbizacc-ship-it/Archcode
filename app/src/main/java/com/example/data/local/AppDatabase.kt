@@ -5,24 +5,86 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+
 @Database(
     entities = [
         ProviderConfigEntity::class,
         ChatSessionEntity::class,
         ChatMessageEntity::class,
-        RepoBookmarkEntity::class
+        RepoBookmarkEntity::class,
+        AgentTaskEntity::class,
+        ToolExecutionLogEntity::class,
+        TaskCheckpointEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun providerConfigDao(): ProviderConfigDao
     abstract fun chatDao(): ChatDao
     abstract fun repoBookmarkDao(): RepoBookmarkDao
+    abstract fun taskDao(): TaskDao
 
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `agent_tasks` (
+                        `id` TEXT NOT NULL PRIMARY KEY,
+                        `goal` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `modelId` TEXT NOT NULL,
+                        `currentStep` INTEGER NOT NULL,
+                        `maxSteps` INTEGER NOT NULL,
+                        `reasoningSummary` TEXT NOT NULL,
+                        `lastAction` TEXT NOT NULL,
+                        `finalReport` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `tool_execution_logs` (
+                        `id` TEXT NOT NULL PRIMARY KEY,
+                        `taskId` TEXT,
+                        `stepIndex` INTEGER NOT NULL,
+                        `toolName` TEXT NOT NULL,
+                        `argsSummary` TEXT NOT NULL,
+                        `resultSummary` TEXT NOT NULL,
+                        `isError` INTEGER NOT NULL,
+                        `requiredApproval` INTEGER NOT NULL,
+                        `approved` INTEGER NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `timestampMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_tool_execution_logs_taskId` ON `tool_execution_logs` (`taskId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_tool_execution_logs_timestampMs` ON `tool_execution_logs` (`timestampMs`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `task_checkpoints` (
+                        `id` TEXT NOT NULL PRIMARY KEY,
+                        `taskId` TEXT NOT NULL,
+                        `stepIndex` INTEGER NOT NULL,
+                        `screenPackage` TEXT NOT NULL,
+                        `stateSummary` TEXT NOT NULL,
+                        `timestampMs` INTEGER NOT NULL,
+                        FOREIGN KEY(`taskId`) REFERENCES `agent_tasks`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_task_checkpoints_taskId` ON `task_checkpoints` (`taskId`)")
+            }
+        }
 
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -30,7 +92,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "archcode_database.db"
-                ).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
             }
         }
     }

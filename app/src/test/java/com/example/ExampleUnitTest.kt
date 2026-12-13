@@ -3,10 +3,15 @@ package com.example
 import com.example.agent.AgentConfig
 import com.example.agent.AgentSkillsCatalog
 import com.example.agent.AgentToolExecutor
+import com.example.computeruse.ComputerUseToolRegistry
+import com.example.computeruse.TerminalExecutionEngine
+import com.example.computeruse.ToolRiskLevel
 import com.example.data.local.DefaultRepoSeed
 import com.example.data.preferences.RiceConfig
 import com.example.data.preferences.RiceWidgetId
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -70,7 +75,37 @@ class ExampleUnitTest {
 
         val config = AgentConfig()
         assertEquals(6, config.skills.size)
-        assertEquals(4, config.mcpServers.size)
-        assertEquals(12, AgentSkillsCatalog.builtInTools().size)
+        assertEquals(5, config.mcpServers.size)
+        assertTrue(AgentSkillsCatalog.builtInTools().size >= 27)
+    }
+
+    @Test
+    fun computerUseToolRegistryCoversAll27CanonicalToolsAndRiskLevels() {
+        assertEquals(27, ComputerUseToolRegistry.canonicalComputerUseNames.size)
+        ComputerUseToolRegistry.canonicalComputerUseNames.forEach { canonical ->
+            val spec = ComputerUseToolRegistry.findSpec(canonical)
+            assertNotNull("Missing spec for $canonical", spec)
+            assertEquals(spec, ComputerUseToolRegistry.findSpec(spec!!.wireName))
+            assertTrue(
+                "Invalid OpenAI function name ${spec.wireName}",
+                spec.wireName.matches(Regex("^[a-zA-Z0-9_-]+$"))
+            )
+        }
+
+        assertEquals("device.get_info", ComputerUseToolRegistry.resolveCanonicalName("device_status"))
+        assertEquals("files.write", ComputerUseToolRegistry.resolveCanonicalName("write_file"))
+        assertEquals("browser.get_page_content", ComputerUseToolRegistry.resolveCanonicalName("fetch_url"))
+
+        assertEquals(ToolRiskLevel.CONSEQUENTIAL, ComputerUseToolRegistry.findSpec("terminal.execute")!!.riskLevel)
+        assertEquals(ToolRiskLevel.CONSEQUENTIAL, ComputerUseToolRegistry.findSpec("files.delete")!!.riskLevel)
+        assertEquals(ToolRiskLevel.SAFE_READ, ComputerUseToolRegistry.findSpec("device.get_info")!!.riskLevel)
+    }
+
+    @Test
+    fun terminalBlocklistBlocksDestructiveCommandsAndAllowsWorkspaceCommands() {
+        assertNotNull(TerminalExecutionEngine.checkSafetyBlocklist("rm -rf /"))
+        assertNotNull(TerminalExecutionEngine.checkSafetyBlocklist("su -c id"))
+        assertNotNull(TerminalExecutionEngine.checkSafetyBlocklist("dd if=/dev/zero of=/dev/sda"))
+        assertNull(TerminalExecutionEngine.checkSafetyBlocklist("ls -la && pwd"))
     }
 }

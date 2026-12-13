@@ -79,10 +79,10 @@ fun RiceAnimatedWidget(
     val isScenic = widgetId == RiceWidgetId.LAKESIDE_ASCII
     val isAsciiArt = widgetId.category == "ASCII" || widgetId.category == "Scenic" || widgetId == RiceWidgetId.CAT_NAP || widgetId == RiceWidgetId.NYAN_PULSE
     val heightDp = when {
-        isScenic && compactPreview -> 118.dp
-        isScenic -> 244.dp
-        isAsciiArt && compactPreview -> 108.dp
-        isAsciiArt -> 124.dp
+        isScenic && compactPreview -> 146.dp
+        isScenic -> 248.dp
+        isAsciiArt && compactPreview -> 142.dp
+        isAsciiArt -> 238.dp
         compactPreview -> 84.dp
         else -> 98.dp
     }

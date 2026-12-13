@@ -1,7 +1,9 @@
 package com.example
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -10,18 +12,36 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,9 +49,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
@@ -85,8 +113,13 @@ fun ArchCodeApp(vm: MainViewModel = viewModel()) {
     val agentConfig by vm.agentConfig.collectAsStateWithLifecycle()
     val workspaceFiles by vm.workspaceFiles.collectAsStateWithLifecycle()
     val agentToolLogs by vm.agentToolLogs.collectAsStateWithLifecycle()
+    val safetyDashboard by vm.safetyDashboard.collectAsStateWithLifecycle()
+    val screenCaptureState by vm.screenCaptureState.collectAsStateWithLifecycle()
+    val recentTasks by vm.recentTasks.collectAsStateWithLifecycle()
+    val persistedToolLogs by vm.persistedToolLogs.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var showGlobalModelSheet by remember { mutableStateOf(false) }
@@ -95,6 +128,37 @@ fun ArchCodeApp(vm: MainViewModel = viewModel()) {
         contract = ActivityResultContracts.RequestPermission(),
         onResult = { _ -> vm.startLocalProxy() }
     )
+
+    val mediaProjectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+        onResult = { res ->
+            vm.onMediaProjectionConsentResult(res.resultCode, res.data)
+            if (res.resultCode == android.app.Activity.RESULT_OK) {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                scope.launch { snackbarHostState.showSnackbar("Screen Vision active") }
+            }
+        }
+    )
+
+    val safFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+        onResult = { uri ->
+            if (uri != null) {
+                vm.onSafFolderPicked(uri)
+                scope.launch { snackbarHostState.showSnackbar("Granted folder access to ArchCode Agent") }
+            }
+        }
+    )
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                vm.refreshComputerUseDashboard()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     fun startProxyWithPermissionCheck() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -144,14 +208,61 @@ fun ArchCodeApp(vm: MainViewModel = viewModel()) {
                 containerColor = tokens.background,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
-                    WaybarStatusStrip(
-                        proxyState = proxyState,
-                        activeModel = riceConfig.activeModelId,
-                        totalTokens = totalTokens,
-                        activeRepoBranch = githubState.branch,
-                        onModelClick = { showGlobalModelSheet = true },
-                        onStatusClick = { navigateTab(AppRoutes.PROXY) }
-                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        WaybarStatusStrip(
+                            proxyState = proxyState,
+                            activeModel = riceConfig.activeModelId,
+                            totalTokens = totalTokens,
+                            activeRepoBranch = githubState.branch,
+                            onModelClick = { showGlobalModelSheet = true },
+                            onStatusClick = { navigateTab(AppRoutes.PROXY) }
+                        )
+                        if (safetyDashboard.isTaskRunning) {
+                            val barShape = RoundedCornerShape(tokens.cornerRadius)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    .clip(barShape)
+                                    .background(tokens.accent.copy(alpha = 0.14f))
+                                    .border(1.dp, tokens.accent.copy(alpha = 0.6f), barShape)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "AGENT: ${safetyDashboard.activeTaskCurrentAction}",
+                                    fontFamily = tokens.codeFont,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = tokens.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Button(
+                                    onClick = {
+                                        vm.emergencyStopComputerUse()
+                                        showToast("Emergency STOP triggered")
+                                    },
+                                    shape = barShape,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = tokens.statusRed,
+                                        contentColor = tokens.background
+                                    ),
+                                    modifier = Modifier
+                                        .heightIn(min = 36.dp)
+                                        .testTag("global_emergency_stop_button")
+                                ) {
+                                    Icon(Icons.Default.StopCircle, contentDescription = "Emergency stop", modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("STOP", fontFamily = tokens.codeFont, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
                 },
                 bottomBar = {
                     if (!useRail) {
@@ -237,6 +348,10 @@ fun ArchCodeApp(vm: MainViewModel = viewModel()) {
                                     workspaceFiles = workspaceFiles,
                                     toolLogs = agentToolLogs,
                                     proxyPort = riceConfig.proxyPort,
+                                    safetyDashboard = safetyDashboard,
+                                    screenCaptureState = screenCaptureState,
+                                    recentTasks = recentTasks,
+                                    persistedLogs = persistedToolLogs,
                                     onRefreshWorkspace = vm::refreshWorkspaceFiles,
                                     onUpdateConfig = vm::updateAgentConfig,
                                     onToggleSkill = vm::toggleAgentSkill,
@@ -250,6 +365,31 @@ fun ArchCodeApp(vm: MainViewModel = viewModel()) {
                                     onOpenLocalUrl = vm::ensureProxyRunningAndOpenUrl,
                                     onDeleteWorkspaceFile = vm::deleteWorkspaceFile,
                                     onResetDefaults = vm::resetAgentDefaults,
+                                    onToggleComputerUse = vm::toggleAllowComputerUse,
+                                    onSetConfirmationPolicy = vm::setConfirmationPolicy,
+                                    onStartComputerUseTask = { goal -> vm.startComputerUseTask(goal, ::showToast) },
+                                    onEmergencyStop = {
+                                        vm.emergencyStopComputerUse()
+                                        showToast("Emergency STOP executed")
+                                    },
+                                    onResolveApproval = vm::resolveToolApproval,
+                                    onOpenAccessibilitySettings = {
+                                        vm.openAccessibilitySettings()
+                                        showToast("Enable 'ArchCode Computer Use' in Accessibility Settings")
+                                    },
+                                    onRequestScreenCapture = {
+                                        val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                                        mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
+                                    },
+                                    onStopScreenCapture = {
+                                        vm.stopScreenCapture()
+                                        showToast("Screen Capture stopped")
+                                    },
+                                    onRequestSafFolder = { safFolderLauncher.launch(null) },
+                                    onRemoveSafFolder = vm::removeSafFolder,
+                                    onStopProcess = vm::stopTerminalProcess,
+                                    onDeleteTask = vm::deleteAgentTask,
+                                    onRefreshDashboard = vm::refreshComputerUseDashboard,
                                     onNotify = ::showToast
                                 )
                             }
@@ -305,6 +445,53 @@ fun ArchCodeApp(vm: MainViewModel = viewModel()) {
                         showToast("Switched to $modId")
                     },
                     onDismiss = { showGlobalModelSheet = false }
+                )
+            }
+
+            safetyDashboard.pendingApproval?.let { pending ->
+                AlertDialog(
+                    onDismissRequest = { vm.resolveToolApproval(pending.id, false) },
+                    containerColor = tokens.surface,
+                    icon = { Icon(Icons.Default.Security, contentDescription = null, tint = tokens.statusAmber) },
+                    title = {
+                        Text(
+                            text = "Confirm Action: ${pending.canonicalToolName}",
+                            fontFamily = tokens.codeFont,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.accent
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(pending.reason, fontFamily = tokens.uiFont, fontSize = 13.sp, color = tokens.textPrimary)
+                            Text(
+                                text = pending.argsSummary,
+                                fontFamily = tokens.codeFont,
+                                fontSize = 11.sp,
+                                color = tokens.textMuted,
+                                maxLines = 6,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = { vm.resolveToolApproval(pending.id, true) },
+                            colors = ButtonDefaults.buttonColors(containerColor = tokens.statusGreen, contentColor = tokens.background),
+                            modifier = Modifier.testTag("dialog_approve_tool_button")
+                        ) {
+                            Text("Approve", fontFamily = tokens.codeFont, fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        OutlinedButton(
+                            onClick = { vm.resolveToolApproval(pending.id, false) },
+                            modifier = Modifier.testTag("dialog_deny_tool_button")
+                        ) {
+                            Text("Deny", fontFamily = tokens.codeFont, color = tokens.statusRed)
+                        }
+                    }
                 )
             }
         }

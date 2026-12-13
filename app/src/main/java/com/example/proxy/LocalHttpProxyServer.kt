@@ -5,14 +5,21 @@ import com.example.agent.AgentConfig
 import com.example.agent.AgentRepository
 import com.example.agent.AgentSkill
 import com.example.agent.AgentSkillsCatalog
+import com.example.agent.AgentToolCall
 import com.example.agent.AgentToolExecutor
 import com.example.agent.McpClientManager
 import com.example.agent.McpServerConfig
+import com.example.computeruse.ComputerUseEngine
+import com.example.computeruse.ComputerUseLoopCallbacks
+import com.example.computeruse.ComputerUseToolRegistry
+import com.example.computeruse.SafetyPolicyManager
+import com.example.computeruse.ScreenCaptureManager
 import com.example.data.local.AppDatabase
 import com.example.data.local.ProviderConfigEntity
 import com.example.data.network.SandboxGeminiProvider
 import com.example.data.network.SimpleChatTurn
 import com.example.data.network.StreamChunkEvent
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -47,7 +54,8 @@ class LocalHttpProxyServer(
     private val db = AppDatabase.getInstance(context)
     private val sandboxGemini = SandboxGeminiProvider(context.applicationContext)
     private val agentRepo = AgentRepository(context.applicationContext)
-    private val toolExecutor = AgentToolExecutor(context.applicationContext, port)
+    private val computerUseEngine = ComputerUseEngine(context.applicationContext, port)
+    private val toolExecutor = computerUseEngine.toolExecutor
     private val mcpClient = McpClientManager()
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
@@ -141,16 +149,30 @@ class LocalHttpProxyServer(
                     handleAgentApiPost(request.body, output)
                 }
 
+                request.method == "GET" && request.path == "/api/computer-use" -> {
+                    handleComputerUseGet(output)
+                }
+
+                request.method == "POST" && request.path == "/api/computer-use" -> {
+                    handleComputerUsePost(request.body, output)
+                }
+
                 request.method == "GET" && request.path == "/health" -> {
                     val providers = db.providerConfigDao().getAllOnce()
                     val startedAt = ProxyRuntimeManager.state.value.startedAtMs ?: System.currentTimeMillis()
                     val agentCfg = agentRepo.getConfigOnce()
+                    SafetyPolicyManager.refreshDashboard(context.applicationContext, toolExecutor.safFiles)
+                    val dash = SafetyPolicyManager.state.value
                     val json = JSONObject().apply {
                         put("status", "ok")
                         put("repo", "alishahryar1/free-claude-code")
                         put("port", port)
                         put("providers_loaded", providers.size)
                         put("agent_mode", agentCfg.agentModeEnabled)
+                        put("computer_use_enabled", agentCfg.allowComputerUse)
+                        put("accessibility_bound", dash.accessibilityBound)
+                        put("screen_capture_active", dash.screenCaptureActive)
+                        put("tools_count", ComputerUseToolRegistry.allTools.size)
                         put("workspace_files", toolExecutor.listWorkspaceFiles().size)
                         put("uptime_sec", (System.currentTimeMillis() - startedAt) / 1000)
                     }
@@ -385,11 +407,13 @@ class LocalHttpProxyServer(
         path: String
     ) {
         val baseSystem = extractSystemPrompt(reqJson)
-        val augmentedSystem = toolExecutor.buildAgentSystemPrompt(baseSystem, agentConfig)
-        val conversation = extractChatTurns(reqJson).toMutableList()
-        val maxSteps = agentConfig.maxToolSteps.coerceIn(1, 8)
+        val conversation = extractChatTurns(reqJson)
+        val allProviders = db.providerConfigDao().getAllOnce().filter { it.isEnabled }
         val msgId = "msg_${UUID.randomUUID().toString().take(12)}"
+        val taskId = "task_${UUID.randomUUID().toString().take(8)}"
+        val goal = conversation.lastOrNull { it.role == "user" }?.content?.take(140) ?: "Agent task"
         val startTime = System.currentTimeMillis()
+        val outputLock = Any()
         var sseStarted = false
 
         fun ensureSseStarted() {
@@ -428,285 +452,187 @@ class LocalHttpProxyServer(
 
         fun emitDelta(text: String) {
             if (!stream || text.isEmpty()) return
-            ensureSseStarted()
-            if (isAnthropicFormat) {
-                val data = JSONObject()
-                    .put("type", "content_block_delta")
-                    .put("index", 0)
-                    .put("delta", JSONObject().put("type", "text_delta").put("text", text))
-                output.write("event: content_block_delta\ndata: $data\n\n".toByteArray(StandardCharsets.UTF_8))
-                output.flush()
-            } else {
-                val chunk = JSONObject().apply {
-                    put("id", msgId)
-                    put("object", "chat.completion.chunk")
-                    put("model", targetModel)
-                    put(
-                        "choices",
-                        JSONArray().put(
-                            JSONObject()
-                                .put("index", 0)
-                                .put("delta", JSONObject().put("content", text))
+            synchronized(outputLock) {
+                ensureSseStarted()
+                if (isAnthropicFormat) {
+                    val data = JSONObject()
+                        .put("type", "content_block_delta")
+                        .put("index", 0)
+                        .put("delta", JSONObject().put("type", "text_delta").put("text", text))
+                    output.write("event: content_block_delta\ndata: $data\n\n".toByteArray(StandardCharsets.UTF_8))
+                    output.flush()
+                } else {
+                    val chunk = JSONObject().apply {
+                        put("id", msgId)
+                        put("object", "chat.completion.chunk")
+                        put("model", targetModel)
+                        put(
+                            "choices",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("index", 0)
+                                    .put("delta", JSONObject().put("content", text))
+                            )
                         )
-                    )
+                    }
+                    output.write("data: $chunk\n\n".toByteArray(StandardCharsets.UTF_8))
+                    output.flush()
                 }
-                output.write("data: $chunk\n\n".toByteArray(StandardCharsets.UTF_8))
+            }
+        }
+
+        fun emitToolEvent(eventName: String, payload: JSONObject) {
+            if (!stream) return
+            synchronized(outputLock) {
+                ensureSseStarted()
+                if (isAnthropicFormat) {
+                    output.write("event: $eventName\ndata: $payload\n\n".toByteArray(StandardCharsets.UTF_8))
+                } else {
+                    output.write("data: $payload\n\n".toByteArray(StandardCharsets.UTF_8))
+                }
                 output.flush()
             }
         }
 
         fun finishSse(inTokens: Int, outTokens: Int) {
             if (!stream) return
-            ensureSseStarted()
-            if (isAnthropicFormat) {
-                output.write(
-                    ("event: content_block_stop\ndata: " + JSONObject().put("type", "content_block_stop").put("index", 0) + "\n\n")
-                        .toByteArray(StandardCharsets.UTF_8)
-                )
-                output.write(
-                    ("event: message_delta\ndata: " + JSONObject()
-                        .put("type", "message_delta")
-                        .put("delta", JSONObject().put("stop_reason", "end_turn"))
-                        .put("usage", JSONObject().put("input_tokens", inTokens).put("output_tokens", outTokens)) + "\n\n")
-                        .toByteArray(StandardCharsets.UTF_8)
-                )
-                output.write(("event: message_stop\ndata: " + JSONObject().put("type", "message_stop") + "\n\n").toByteArray(StandardCharsets.UTF_8))
-            } else {
-                output.write("data: [DONE]\n\n".toByteArray(StandardCharsets.UTF_8))
+            synchronized(outputLock) {
+                ensureSseStarted()
+                if (isAnthropicFormat) {
+                    output.write(
+                        ("event: content_block_stop\ndata: " + JSONObject().put("type", "content_block_stop").put("index", 0) + "\n\n")
+                            .toByteArray(StandardCharsets.UTF_8)
+                    )
+                    output.write(
+                        ("event: message_delta\ndata: " + JSONObject()
+                            .put("type", "message_delta")
+                            .put("delta", JSONObject().put("stop_reason", "end_turn"))
+                            .put("usage", JSONObject().put("input_tokens", inTokens).put("output_tokens", outTokens)) + "\n\n")
+                            .toByteArray(StandardCharsets.UTF_8)
+                    )
+                    output.write(("event: message_stop\ndata: " + JSONObject().put("type", "message_stop") + "\n\n").toByteArray(StandardCharsets.UTF_8))
+                } else {
+                    output.write("data: [DONE]\n\n".toByteArray(StandardCharsets.UTF_8))
+                }
+                output.flush()
             }
-            output.flush()
         }
 
-        val fullTrace = StringBuilder()
-        val executedSummaries = mutableListOf<String>()
-        var totalIn = 0
-        var totalOut = 0
+        SafetyPolicyManager.resetEmergencyFlag()
+        SafetyPolicyManager.setConfirmationPolicy(agentConfig.requireApprovalForConsequential)
+        val currentJob = kotlin.coroutines.coroutineContext[Job]
+        if (currentJob != null) {
+            SafetyPolicyManager.registerTaskJob(taskId, goal, currentJob)
+        }
 
-        for (step in 0 until maxSteps) {
-            val turnResult = invokeSingleModelTurn(
+        val outcome = try {
+            computerUseEngine.runAutonomousLoop(
+                taskId = taskId,
+                goal = goal,
                 provider = provider,
                 targetModel = targetModel,
-                zeroKeyFallback = zeroKeyFallback,
-                systemPrompt = augmentedSystem,
-                turns = conversation,
-                reqJson = reqJson
+                allProviders = if (zeroKeyFallback != null && allProviders.none { it.id == zeroKeyFallback.id }) {
+                    allProviders + zeroKeyFallback
+                } else {
+                    allProviders
+                },
+                baseSystemPrompt = baseSystem,
+                initialTurns = conversation,
+                agentConfig = agentConfig,
+                maxTokens = reqJson.optInt("max_tokens", 4096),
+                temperature = reqJson.optDouble("temperature", 0.4),
+                callbacks = ComputerUseLoopCallbacks(
+                    onTextDelta = { txt -> emitDelta(txt) },
+                    onToolStart = { step, call ->
+                        emitToolEvent(
+                            "tool_progress",
+                            JSONObject()
+                                .put("type", "tool_progress")
+                                .put("step", step + 1)
+                                .put("tool", call.name)
+                                .put("status", "running")
+                        )
+                    },
+                    onToolFinished = { step, call, result, isError ->
+                        val summaryLine = result.lines()
+                            .firstOrNull { l -> val t = l.trim(); t.isNotBlank() && t != "{" && t != "}" }
+                            ?.take(140) ?: "Done"
+                        emitToolEvent(
+                            "tool_result",
+                            JSONObject()
+                                .put("type", "tool_result")
+                                .put("step", step + 1)
+                                .put("tool", call.name)
+                                .put("is_error", isError)
+                                .put("summary", summaryLine)
+                        )
+                    },
+                    onReasoningStep = { step, summary, action ->
+                        emitToolEvent(
+                            "tool_progress",
+                            JSONObject()
+                                .put("type", "tool_progress")
+                                .put("step", step + 1)
+                                .put("tool", action)
+                                .put("status", "reasoning")
+                                .put("summary", summary)
+                        )
+                    }
+                )
             )
+        } finally {
+            SafetyPolicyManager.clearTaskJob(taskId)
+        }
 
-            if (turnResult.text == null) {
-                val errMsg = turnResult.errorMessage ?: "Agent request failed"
-                if (step > 0 && executedSummaries.isNotEmpty()) {
-                    val fallbackFinal = buildString {
-                        appendLine("Completed actions:")
-                        executedSummaries.forEach { appendLine("• $it") }
-                        val indexFile = toolExecutor.listWorkspaceFiles().firstOrNull { it.path.equals("index.html", ignoreCase = true) }
-                        if (indexFile != null) {
-                            appendLine("\nOpen live website: ${indexFile.previewUrl}")
-                        }
-                    }.trim()
-                    if (stream) {
-                        emitDelta(fallbackFinal)
-                        finishSse(totalIn, totalOut)
-                    } else {
-                        val combined = if (fullTrace.isNotEmpty()) "${fullTrace}$fallbackFinal" else fallbackFinal
-                        writeNonStreamingAgentResponse(output, isAnthropicFormat, targetModel, combined, totalIn, totalOut)
-                    }
-                    ProxyRuntimeManager.recordLatency(System.currentTimeMillis() - startTime)
-                    ProxyRuntimeManager.appendLog("POST", path, "Agent completed ${executedSummaries.size} tool(s)")
-                    return
+        val elapsed = System.currentTimeMillis() - startTime
+        when (outcome) {
+            is ComputerUseEngine.LoopOutcome.Completed -> {
+                ProxyRuntimeManager.recordLatency(elapsed)
+                ProxyRuntimeManager.appendLog("POST", path, "Agent (${outcome.providerLabel}) · ${elapsed}ms")
+                if (stream) {
+                    finishSse(outcome.inTokens, outcome.outTokens)
+                } else {
+                    writeNonStreamingAgentResponse(output, isAnthropicFormat, targetModel, outcome.finalText, outcome.inTokens, outcome.outTokens)
                 }
-
-                ProxyRuntimeManager.appendLog("POST", path, "Agent error: $errMsg", isError = true)
+            }
+            is ComputerUseEngine.LoopOutcome.Stopped -> {
+                ProxyRuntimeManager.recordLatency(elapsed)
+                ProxyRuntimeManager.appendLog("POST", path, "Agent stopped by user")
+                if (stream) {
+                    emitDelta("\n[Stopped by user]\n")
+                    finishSse(outcome.inTokens, outcome.outTokens)
+                } else {
+                    writeNonStreamingAgentResponse(
+                        output,
+                        isAnthropicFormat,
+                        targetModel,
+                        outcome.partialText.ifBlank { "Stopped by user." },
+                        outcome.inTokens,
+                        outcome.outTokens
+                    )
+                }
+            }
+            is ComputerUseEngine.LoopOutcome.Error -> {
+                ProxyRuntimeManager.appendLog("POST", path, "Agent error: ${outcome.message}", isError = true)
                 if (stream && sseStarted) {
-                    if (isAnthropicFormat) {
-                        val errEvt = JSONObject().put("type", "error")
-                            .put("error", JSONObject().put("type", "api_error").put("message", errMsg))
-                        output.write("event: error\ndata: $errEvt\n\n".toByteArray(StandardCharsets.UTF_8))
-                    } else {
-                        output.write("data: ${JSONObject().put("error", JSONObject().put("message", errMsg))}\n\n".toByteArray(StandardCharsets.UTF_8))
+                    synchronized(outputLock) {
+                        if (isAnthropicFormat) {
+                            val errEvt = JSONObject().put("type", "error")
+                                .put("error", JSONObject().put("type", "api_error").put("message", outcome.message))
+                            output.write("event: error\ndata: $errEvt\n\n".toByteArray(StandardCharsets.UTF_8))
+                        } else {
+                            output.write("data: ${JSONObject().put("error", JSONObject().put("message", outcome.message))}\n\n".toByteArray(StandardCharsets.UTF_8))
+                        }
+                        output.flush()
                     }
-                    output.flush()
                 } else {
                     writeJson(
                         output,
-                        turnResult.httpStatus.coerceIn(400, 599),
-                        JSONObject().put("error", JSONObject().put("type", "upstream_error").put("message", errMsg)).toString()
+                        outcome.httpStatus.coerceIn(400, 599),
+                        JSONObject().put("error", JSONObject().put("type", "upstream_error").put("message", outcome.message)).toString()
                     )
                 }
-                return
             }
-
-            totalIn += turnResult.inputTokens
-            totalOut += turnResult.outputTokens
-            val rawReply = turnResult.text
-            val calls = AgentToolExecutor.parseToolCalls(rawReply)
-
-            if (calls.isEmpty() || step == maxSteps - 1) {
-                val cleaned = AgentToolExecutor.stripToolCalls(rawReply).ifBlank {
-                    if (executedSummaries.isNotEmpty()) executedSummaries.joinToString("\n") else rawReply
-                }
-                if (stream) {
-                    emitDelta(cleaned)
-                    finishSse(totalIn, totalOut)
-                } else {
-                    val combined = if (fullTrace.isNotEmpty()) "${fullTrace}$cleaned" else cleaned
-                    writeNonStreamingAgentResponse(output, isAnthropicFormat, targetModel, combined, totalIn, totalOut)
-                }
-                ProxyRuntimeManager.recordLatency(System.currentTimeMillis() - startTime)
-                ProxyRuntimeManager.appendLog("POST", path, "Agent (${turnResult.providerLabel}) · ${System.currentTimeMillis() - startTime}ms")
-                return
-            }
-
-            val preText = AgentToolExecutor.stripToolCalls(rawReply)
-            if (preText.isNotBlank()) {
-                val chunk = "$preText\n\n"
-                fullTrace.append(chunk)
-                emitDelta(chunk)
-            }
-
-            val resultsBlock = StringBuilder()
-            for (call in calls) {
-                val startNotice = "⚙ Running ${call.name}...\n"
-                fullTrace.append(startNotice)
-                emitDelta(startNotice)
-
-                val toolOutput = toolExecutor.executeToolCall(call, agentConfig)
-                val shortSummary = toolOutput.lines().firstOrNull { it.isNotBlank() }?.take(180) ?: "Done"
-                executedSummaries.add("${call.name}: $shortSummary")
-
-                val doneNotice = "✓ $shortSummary\n\n"
-                fullTrace.append(doneNotice)
-                emitDelta(doneNotice)
-
-                resultsBlock.appendLine("<tool_result name=\"${call.name}\">")
-                resultsBlock.appendLine(toolOutput)
-                resultsBlock.appendLine("</tool_result>")
-            }
-
-            conversation.add(SimpleChatTurn("assistant", rawReply))
-            conversation.add(
-                SimpleChatTurn(
-                    "user",
-                    "${resultsBlock.toString().trim()}\n\nNow write a helpful, concise final response for the user using only these verified results (and include any clickable http://127.0.0.1:$port/preview/... URLs if files were saved)."
-                )
-            )
-        }
-    }
-
-    private suspend fun invokeSingleModelTurn(
-        provider: ProviderConfigEntity,
-        targetModel: String,
-        zeroKeyFallback: ProviderConfigEntity?,
-        systemPrompt: String,
-        turns: List<SimpleChatTurn>,
-        reqJson: JSONObject
-    ): AgentModelTurnResult {
-        if (provider.apiFormat == "FIREBASE_AI") {
-            if (isFirebaseReady()) {
-                val sb = StringBuilder()
-                var inTok = 0
-                var outTok = 0
-                var err: String? = null
-                sandboxGemini.streamChat(targetModel, systemPrompt, turns).collect { evt ->
-                    when (evt) {
-                        is StreamChunkEvent.TextDelta -> sb.append(evt.text)
-                        is StreamChunkEvent.Completed -> {
-                            inTok = evt.inputTokens
-                            outTok = evt.outputTokens
-                        }
-                        is StreamChunkEvent.Error -> err = evt.message
-                        is StreamChunkEvent.ThinkingDelta -> Unit
-                    }
-                }
-                if (sb.isNotEmpty() || err == null) {
-                    return AgentModelTurnResult(
-                        text = sb.toString(),
-                        httpStatus = 200,
-                        inputTokens = inTok,
-                        outputTokens = outTok,
-                        providerLabel = "Gemini/$targetModel"
-                    )
-                }
-                if (zeroKeyFallback == null) {
-                    return AgentModelTurnResult(httpStatus = 502, errorMessage = err ?: "Gemini failed")
-                }
-            }
-            if (zeroKeyFallback != null) {
-                return callOpenAiNonStreaming(zeroKeyFallback, zeroKeyFallback.defaultModelId, systemPrompt, turns, reqJson)
-            }
-            return AgentModelTurnResult(httpStatus = 502, errorMessage = "Firebase AI unavailable and no fallback enabled.")
-        }
-        return callOpenAiNonStreaming(provider, targetModel, systemPrompt, turns, reqJson)
-    }
-
-    private fun callOpenAiNonStreaming(
-        provider: ProviderConfigEntity,
-        targetModel: String,
-        systemPrompt: String,
-        turns: List<SimpleChatTurn>,
-        reqJson: JSONObject
-    ): AgentModelTurnResult {
-        val openAiMessages = JSONArray()
-        if (systemPrompt.isNotBlank()) {
-            openAiMessages.put(JSONObject().put("role", "system").put("content", systemPrompt))
-        }
-        turns.forEach { t ->
-            openAiMessages.put(JSONObject().put("role", t.role).put("content", t.content))
-        }
-        val payload = JSONObject().apply {
-            put("model", targetModel)
-            put("messages", openAiMessages)
-            put("stream", false)
-            put("max_tokens", reqJson.optInt("max_tokens", 4096))
-            if (reqJson.has("temperature")) put("temperature", reqJson.optDouble("temperature", 0.5))
-        }
-        val targetUrl = if (provider.apiFormat == "OPENAI_DIRECT") {
-            provider.baseUrl.trimEnd('/')
-        } else {
-            "${provider.baseUrl.trimEnd('/')}/chat/completions"
-        }
-        val builder = Request.Builder()
-            .url(targetUrl)
-            .addHeader("Content-Type", "application/json")
-            .post(payload.toString().toRequestBody("application/json".toMediaType()))
-        if (provider.apiKey.isNotBlank() && provider.apiKey != "zero-key") {
-            builder.addHeader("Authorization", "Bearer ${provider.apiKey}")
-        }
-        if (provider.id == "openrouter") {
-            builder.addHeader("HTTP-Referer", "https://github.com/alishahryar1/free-claude-code")
-            builder.addHeader("X-Title", "ArchCode Proxy")
-        }
-
-        return try {
-            upstreamClient.newCall(builder.build()).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    val parsedMsg = runCatching {
-                        JSONObject(raw).optJSONObject("error")?.optString("message")
-                    }.getOrNull()?.takeIf { it.isNotBlank() } ?: raw
-                    val friendly = if (provider.id == "pollinations" && resp.code == 402) {
-                        "Pollinations free zero-key tier limit reached (1 reply / 45s per IP). Wait a moment and resend, or add a free OpenRouter/Groq key for rapid multi-step agent turns."
-                    } else {
-                        "${provider.name} (${resp.code}): $parsedMsg"
-                    }
-                    return AgentModelTurnResult(httpStatus = resp.code, errorMessage = friendly)
-                }
-                val obj = runCatching { JSONObject(raw) }.getOrNull()
-                val text = obj?.optJSONArray("choices")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("message")
-                    ?.optString("content")
-                    ?: raw
-                val usage = obj?.optJSONObject("usage")
-                AgentModelTurnResult(
-                    text = text,
-                    httpStatus = 200,
-                    inputTokens = usage?.optInt("prompt_tokens", 0) ?: 0,
-                    outputTokens = usage?.optInt("completion_tokens", 0) ?: 0,
-                    providerLabel = "${provider.shortTag}/$targetModel"
-                )
-            }
-        } catch (e: Exception) {
-            AgentModelTurnResult(httpStatus = 502, errorMessage = e.message ?: "Upstream network error")
         }
     }
 
@@ -877,6 +803,8 @@ class LocalHttpProxyServer(
             put("agentModeEnabled", cfg.agentModeEnabled)
             put("allowPhoneTools", cfg.allowPhoneTools)
             put("allowWebTools", cfg.allowWebTools)
+            put("allowComputerUse", cfg.allowComputerUse)
+            put("requireApprovalForConsequential", cfg.requireApprovalForConsequential)
             put("maxToolSteps", cfg.maxToolSteps)
             put("systemInstructions", cfg.systemInstructions)
             put("skills", skillsArr)
@@ -987,10 +915,13 @@ class LocalHttpProxyServer(
                         agentModeEnabled = if (body.has("agentModeEnabled")) body.optBoolean("agentModeEnabled") else cur.agentModeEnabled,
                         allowPhoneTools = if (body.has("allowPhoneTools")) body.optBoolean("allowPhoneTools") else cur.allowPhoneTools,
                         allowWebTools = if (body.has("allowWebTools")) body.optBoolean("allowWebTools") else cur.allowWebTools,
-                        maxToolSteps = if (body.has("maxToolSteps")) body.optInt("maxToolSteps").coerceIn(1, 8) else cur.maxToolSteps,
+                        allowComputerUse = if (body.has("allowComputerUse")) body.optBoolean("allowComputerUse") else cur.allowComputerUse,
+                        requireApprovalForConsequential = if (body.has("requireApprovalForConsequential")) body.optBoolean("requireApprovalForConsequential") else cur.requireApprovalForConsequential,
+                        maxToolSteps = if (body.has("maxToolSteps")) body.optInt("maxToolSteps").coerceIn(1, 16) else cur.maxToolSteps,
                         systemInstructions = if (body.has("systemInstructions")) body.optString("systemInstructions") else cur.systemInstructions
                     )
                 }
+                SafetyPolicyManager.setConfirmationPolicy(agentRepo.getConfigOnce().requireApprovalForConsequential)
             }
         }
         val latest = agentRepo.getConfigOnce()
@@ -998,6 +929,174 @@ class LocalHttpProxyServer(
             put("ok", true)
             if (mcpResultMsg.isNotBlank()) put("message", mcpResultMsg)
         }
+        writeJson(output, 200, resp.toString())
+    }
+
+    private suspend fun buildComputerUseStateJson(): JSONObject {
+        SafetyPolicyManager.refreshDashboard(context.applicationContext, toolExecutor.safFiles)
+        val dash = SafetyPolicyManager.state.value
+        val screen = ScreenCaptureManager.state.value
+        val cfg = agentRepo.getConfigOnce()
+        val tasks = runCatching { db.taskDao().observeRecentTasks().first() }.getOrDefault(emptyList())
+
+        val safArr = JSONArray()
+        dash.grantedSafFolders.forEach { r ->
+            safArr.put(JSONObject().put("id", r.id).put("label", r.label))
+        }
+        val procArr = JSONArray()
+        dash.runningProcesses.forEach { p ->
+            procArr.put(
+                JSONObject()
+                    .put("processId", p.processId)
+                    .put("command", p.command)
+                    .put("status", p.status)
+                    .put("exitCode", p.exitCode ?: -1)
+                    .put("outputPreview", p.outputPreview)
+            )
+        }
+        val actArr = JSONArray()
+        dash.recentActions.take(20).forEach { a ->
+            actArr.put(
+                JSONObject()
+                    .put("id", a.id)
+                    .put("time", a.time)
+                    .put("toolName", a.toolName)
+                    .put("status", a.status)
+                    .put("summary", a.summary)
+                    .put("isError", a.isError)
+            )
+        }
+        val tasksArr = JSONArray()
+        tasks.take(10).forEach { t ->
+            tasksArr.put(
+                JSONObject()
+                    .put("id", t.id)
+                    .put("goal", t.goal)
+                    .put("status", t.status)
+                    .put("modelId", t.modelId)
+                    .put("currentStep", t.currentStep)
+                    .put("maxSteps", t.maxSteps)
+                    .put("reasoningSummary", t.reasoningSummary)
+                    .put("lastAction", t.lastAction)
+                    .put("finalReport", t.finalReport.take(500))
+            )
+        }
+        return JSONObject().apply {
+            put("accessibilityEnabled", dash.accessibilityEnabled)
+            put("accessibilityBound", dash.accessibilityBound)
+            put("activeWindowPackage", dash.activeWindowPackage)
+            put("screenCaptureActive", dash.screenCaptureActive)
+            put("lastCapturePreviewUrl", screen.lastCapturePreviewUrl)
+            put("lastCaptureWidth", screen.lastCaptureWidth)
+            put("lastCaptureHeight", screen.lastCaptureHeight)
+            put("notificationsGranted", dash.notificationsGranted)
+            put("proxyRunning", dash.proxyRunning)
+            put("allowComputerUse", cfg.allowComputerUse)
+            put("requireApprovalForConsequential", cfg.requireApprovalForConsequential)
+            put("isTaskRunning", dash.isTaskRunning)
+            put("activeTaskId", dash.activeTaskId ?: JSONObject.NULL)
+            put("activeTaskGoal", dash.activeTaskGoal)
+            put("activeTaskReasoning", dash.activeTaskReasoning)
+            put("activeTaskCurrentAction", dash.activeTaskCurrentAction)
+            put("emergencyStopTriggered", dash.emergencyStopTriggered)
+            put("toolsCount", ComputerUseToolRegistry.allTools.size)
+            dash.pendingApproval?.let { apr ->
+                put(
+                    "pendingApproval",
+                    JSONObject()
+                        .put("id", apr.id)
+                        .put("toolName", apr.canonicalToolName)
+                        .put("category", apr.category)
+                        .put("reason", apr.reason)
+                        .put("argsSummary", apr.argsSummary)
+                )
+            }
+            put("grantedSafFolders", safArr)
+            put("runningProcesses", procArr)
+            put("recentActions", actArr)
+            put("recentTasks", tasksArr)
+        }
+    }
+
+    private suspend fun handleComputerUseGet(output: OutputStream) {
+        writeJson(output, 200, buildComputerUseStateJson().toString())
+    }
+
+    private suspend fun handleComputerUsePost(rawBody: String, output: OutputStream) {
+        val body = runCatching { JSONObject(rawBody) }.getOrNull()
+        if (body == null) {
+            writeJson(output, 400, JSONObject().put("error", "Invalid JSON").toString())
+            return
+        }
+        when (body.optString("action")) {
+            "emergency_stop" -> {
+                val count = SafetyPolicyManager.emergencyStop(context.applicationContext)
+                ProxyRuntimeManager.appendLog("POST", "/api/computer-use", "Emergency STOP triggered ($count halted)")
+            }
+            "resolve_approval" -> {
+                val id = body.optString("approvalId")
+                val approved = body.optBoolean("approved", false)
+                SafetyPolicyManager.resolveApproval(id, approved)
+            }
+            "set_confirmation_policy" -> {
+                val req = body.optBoolean("requireConfirmation", true)
+                SafetyPolicyManager.setConfirmationPolicy(req)
+                agentRepo.updateConfig { it.copy(requireApprovalForConsequential = req) }
+            }
+            "stop_process" -> {
+                toolExecutor.terminal.stopProcess(body.optString("processId"))
+            }
+            "remove_saf_root" -> {
+                toolExecutor.safFiles.removeGrantedRoot(body.optString("id"))
+            }
+            "delete_task" -> {
+                val tid = body.optString("taskId")
+                if (tid.isNotBlank()) db.taskDao().deleteTask(tid)
+            }
+            "run_task" -> {
+                val goal = body.optString("goal").trim()
+                val requestedModel = body.optString("model", "claude-sonnet-4-20250514")
+                if (goal.isBlank()) {
+                    writeJson(output, 400, JSONObject().put("error", "Goal is required").toString())
+                    return
+                }
+                val providers = db.providerConfigDao().getAllOnce().filter { it.isEnabled }
+                val (provider, targetModel) = resolveProviderAndModel(requestedModel, providers)
+                if (provider == null) {
+                    writeJson(output, 400, JSONObject().put("error", "No enabled providers").toString())
+                    return
+                }
+                val cfg = agentRepo.getConfigOnce()
+                val taskId = "task_${UUID.randomUUID().toString().take(8)}"
+                SafetyPolicyManager.resetEmergencyFlag()
+                SafetyPolicyManager.setConfirmationPolicy(cfg.requireApprovalForConsequential)
+                val job = scope.launch {
+                    try {
+                        computerUseEngine.runAutonomousLoop(
+                            taskId = taskId,
+                            goal = goal,
+                            provider = provider,
+                            targetModel = targetModel,
+                            allProviders = providers,
+                            baseSystemPrompt = "",
+                            initialTurns = listOf(SimpleChatTurn("user", goal)),
+                            agentConfig = cfg,
+                            callbacks = ComputerUseLoopCallbacks()
+                        )
+                    } finally {
+                        SafetyPolicyManager.clearTaskJob(taskId)
+                    }
+                }
+                SafetyPolicyManager.registerTaskJob(taskId, goal, job)
+                val resp = buildComputerUseStateJson().apply {
+                    put("ok", true)
+                    put("taskId", taskId)
+                }
+                writeJson(output, 200, resp.toString())
+                return
+            }
+        }
+        val resp = buildComputerUseStateJson().apply { put("ok", true) }
         writeJson(output, 200, resp.toString())
     }
 

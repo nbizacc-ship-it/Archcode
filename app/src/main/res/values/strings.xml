@@ -11,4 +11,8 @@
     <string name="copied_to_clipboard">Copied to clipboard</string>
     <string name="proxy_service_channel_name">Local Proxy Server</string>
     <string name="proxy_service_channel_desc">Keeps the local free-claude-code compatible HTTP proxy running for Chrome and coding apps.</string>
+    <string name="accessibility_service_label">ArchCode Computer Use</string>
+    <string name="accessibility_service_description">Allows ArchCode to inspect visible UI trees and perform user-authorized taps, text input, scrolling, and navigation.</string>
+    <string name="screen_capture_channel_name">Screen Capture Session</string>
+    <string name="screen_capture_channel_desc">Captures authorized screen frames for ArchCode visual verification.</string>
 </resources>

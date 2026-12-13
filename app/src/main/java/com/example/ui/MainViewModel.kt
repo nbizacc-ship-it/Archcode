@@ -14,11 +14,23 @@ import com.example.agent.AgentToolLog
 import com.example.agent.AgentWorkspaceFile
 import com.example.agent.McpClientManager
 import com.example.agent.McpServerConfig
+import com.example.computeruse.AccessibilityController
+import com.example.computeruse.ComputerUseEngine
+import com.example.computeruse.ComputerUseLoopCallbacks
+import com.example.computeruse.SafFileController
+import com.example.computeruse.SafetyDashboardState
+import com.example.computeruse.SafetyPolicyManager
+import com.example.computeruse.ScreenCaptureManager
+import com.example.computeruse.ScreenCaptureService
+import com.example.computeruse.ScreenCaptureState
+import com.example.computeruse.TerminalExecutionEngine
+import com.example.data.local.AgentTaskEntity
 import com.example.data.local.AppDatabase
 import com.example.data.local.ChatMessageEntity
 import com.example.data.local.ChatSessionEntity
 import com.example.data.local.ProviderConfigEntity
 import com.example.data.local.RepoBookmarkEntity
+import com.example.data.local.ToolExecutionLogEntity
 import com.example.data.network.AnthropicProxyClient
 import com.example.data.network.GitHubFileContent
 import com.example.data.network.GitHubRepoMeta
@@ -97,6 +109,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _workspaceFiles = MutableStateFlow<List<AgentWorkspaceFile>>(emptyList())
     val workspaceFiles: StateFlow<List<AgentWorkspaceFile>> = _workspaceFiles.asStateFlow()
+
+    val safetyDashboard: StateFlow<SafetyDashboardState> = SafetyPolicyManager.state
+    val screenCaptureState: StateFlow<ScreenCaptureState> = ScreenCaptureManager.state
+
+    val recentTasks: StateFlow<List<AgentTaskEntity>> = db.taskDao().observeRecentTasks()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val persistedToolLogs: StateFlow<List<ToolExecutionLogEntity>> = db.taskDao().observeRecentToolLogs()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val proxyState: StateFlow<ProxyRuntimeState> = ProxyRuntimeManager.state
 
@@ -189,6 +210,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshWorkspaceFiles()
             }
         }
+        viewModelScope.launch {
+            agentRepo.configFlow.collect { cfg ->
+                SafetyPolicyManager.setConfirmationPolicy(cfg.requireApprovalForConsequential)
+            }
+        }
+        refreshComputerUseDashboard()
     }
 
     fun startLocalProxy() {
@@ -750,6 +777,154 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resetAgentDefaults() {
         updateAgentConfig { AgentConfig() }
+    }
+
+    // --- Mobile Computer Use Engine ---
+
+    private fun currentSafController(): SafFileController =
+        SafFileController(getApplication(), riceConfig.value.proxyPort)
+
+    fun refreshComputerUseDashboard() {
+        viewModelScope.launch {
+            SafetyPolicyManager.refreshDashboard(getApplication(), currentSafController())
+        }
+    }
+
+    fun toggleAllowComputerUse(enabled: Boolean) {
+        updateAgentConfig { it.copy(allowComputerUse = enabled) }
+    }
+
+    fun setConfirmationPolicy(requireConfirmation: Boolean) {
+        SafetyPolicyManager.setConfirmationPolicy(requireConfirmation)
+        updateAgentConfig { it.copy(requireApprovalForConsequential = requireConfirmation) }
+    }
+
+    fun resolveToolApproval(approvalId: String, approved: Boolean) {
+        SafetyPolicyManager.resolveApproval(approvalId, approved)
+        refreshComputerUseDashboard()
+    }
+
+    fun emergencyStopComputerUse() {
+        SafetyPolicyManager.emergencyStop(getApplication())
+        streamJob?.cancel()
+        streamJob = null
+        _isStreaming.value = false
+        refreshComputerUseDashboard()
+    }
+
+    fun openAccessibilitySettings() {
+        AccessibilityController.openAccessibilitySettings(getApplication())
+    }
+
+    fun onMediaProjectionConsentResult(resultCode: Int, data: Intent?) {
+        if (resultCode == android.app.Activity.RESULT_OK && data != null) {
+            ScreenCaptureService.startWithConsent(getApplication(), resultCode, data)
+            viewModelScope.launch {
+                delay(450)
+                refreshComputerUseDashboard()
+            }
+        }
+    }
+
+    fun stopScreenCapture() {
+        ScreenCaptureManager.stopCapture(getApplication())
+        refreshComputerUseDashboard()
+    }
+
+    fun onSafFolderPicked(uri: Uri) {
+        viewModelScope.launch {
+            currentSafController().registerGrantedTreeUri(uri)
+            refreshComputerUseDashboard()
+        }
+    }
+
+    fun removeSafFolder(id: String) {
+        viewModelScope.launch {
+            currentSafController().removeGrantedRoot(id)
+            refreshComputerUseDashboard()
+        }
+    }
+
+    fun stopTerminalProcess(processId: String) {
+        TerminalExecutionEngine(getApplication()).stopProcess(processId)
+        refreshComputerUseDashboard()
+    }
+
+    fun deleteAgentTask(taskId: String) {
+        viewModelScope.launch {
+            db.taskDao().deleteTask(taskId)
+        }
+    }
+
+    fun startComputerUseTask(rawGoal: String, onNotify: (String) -> Unit = {}) {
+        val goal = rawGoal.trim()
+        if (goal.isEmpty()) return
+        viewModelScope.launch {
+            val allProviders = db.providerConfigDao().getAllOnce().filter { it.isEnabled }
+            val cfg = riceConfig.value
+            val agentCfg = agentConfig.value
+            val firebaseReady = runCatching {
+                com.google.firebase.FirebaseApp.getApps(getApplication()).isNotEmpty()
+            }.getOrDefault(false)
+
+            val selectedProv = allProviders.firstOrNull { it.id == cfg.activeProviderId }
+            val chosenPair: Pair<ProviderConfigEntity, String>? = when {
+                selectedProv != null && selectedProv.apiFormat == "FIREBASE_AI" && firebaseReady -> {
+                    selectedProv to cfg.activeModelId.ifBlank { selectedProv.defaultModelId }
+                }
+                selectedProv != null && (selectedProv.id == "pollinations" || (selectedProv.apiKey.isNotBlank() && selectedProv.apiKey != "zero-key")) -> {
+                    selectedProv to cfg.activeModelId.ifBlank { selectedProv.defaultModelId }
+                }
+                else -> {
+                    val fb = allProviders.firstOrNull {
+                        (it.apiFormat == "FIREBASE_AI" && firebaseReady) ||
+                            it.id == "pollinations" ||
+                            (it.apiKey.isNotBlank() && it.apiKey != "zero-key" && it.id != "ollama")
+                    }
+                    fb?.let { it to it.defaultModelId }
+                }
+            }
+
+            if (chosenPair == null) {
+                onNotify("No usable AI provider enabled. Check Provider Keys or enable Pollinations Zero-Key.")
+                return@launch
+            }
+
+            val (provider, targetModel) = chosenPair
+            val taskId = "task_${UUID.randomUUID().toString().take(8)}"
+            SafetyPolicyManager.resetEmergencyFlag()
+            SafetyPolicyManager.setConfirmationPolicy(agentCfg.requireApprovalForConsequential)
+
+            val engine = ComputerUseEngine(getApplication(), cfg.proxyPort)
+            val job = viewModelScope.launch {
+                try {
+                    val outcome = engine.runAutonomousLoop(
+                        taskId = taskId,
+                        goal = goal,
+                        provider = provider,
+                        targetModel = targetModel,
+                        allProviders = allProviders,
+                        baseSystemPrompt = "",
+                        initialTurns = listOf(SimpleChatTurn("user", goal)),
+                        agentConfig = agentCfg,
+                        callbacks = ComputerUseLoopCallbacks(
+                            onToolStart = { _, _ -> refreshComputerUseDashboard() },
+                            onToolFinished = { _, _, _, _ -> refreshComputerUseDashboard() }
+                        )
+                    )
+                    when (outcome) {
+                        is ComputerUseEngine.LoopOutcome.Completed -> onNotify("Computer Use task completed")
+                        is ComputerUseEngine.LoopOutcome.Stopped -> onNotify("Computer Use task stopped")
+                        is ComputerUseEngine.LoopOutcome.Error -> onNotify("Task failed: ${outcome.message.take(90)}")
+                    }
+                } finally {
+                    SafetyPolicyManager.clearTaskJob(taskId)
+                    refreshComputerUseDashboard()
+                }
+            }
+            SafetyPolicyManager.registerTaskJob(taskId, goal, job)
+            onNotify("Started autonomous task: ${goal.take(48)}")
+        }
     }
 
     fun ensureProxyRunningAndOpenUrl(url: String) {

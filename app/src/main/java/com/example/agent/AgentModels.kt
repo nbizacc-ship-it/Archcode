@@ -46,14 +46,17 @@ data class AgentToolLog(
 
 data class AgentToolCall(
     val name: String,
-    val argsJson: String
+    val argsJson: String,
+    val callId: String = ""
 )
 
 data class AgentConfig(
     val agentModeEnabled: Boolean = true,
     val allowPhoneTools: Boolean = true,
     val allowWebTools: Boolean = true,
-    val maxToolSteps: Int = 5,
+    val allowComputerUse: Boolean = true,
+    val requireApprovalForConsequential: Boolean = true,
+    val maxToolSteps: Int = 8,
     val systemInstructions: String = AgentSkillsCatalog.DEFAULT_SYSTEM_INSTRUCTIONS,
     val skills: List<AgentSkill> = AgentSkillsCatalog.defaultSkills(),
     val mcpServers: List<McpServerConfig> = AgentSkillsCatalog.defaultMcpServers()

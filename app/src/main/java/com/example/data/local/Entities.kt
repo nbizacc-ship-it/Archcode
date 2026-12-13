@@ -67,3 +67,57 @@ data class RepoBookmarkEntity(
     val description: String = "",
     val lastVisitedAt: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "agent_tasks")
+data class AgentTaskEntity(
+    @PrimaryKey val id: String,
+    val goal: String,
+    val status: String, // RUNNING | COMPLETED | STOPPED | FAILED
+    val modelId: String,
+    val currentStep: Int = 0,
+    val maxSteps: Int = 8,
+    val reasoningSummary: String = "",
+    val lastAction: String = "",
+    val finalReport: String = "",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "tool_execution_logs",
+    indices = [Index("taskId"), Index("timestampMs")]
+)
+data class ToolExecutionLogEntity(
+    @PrimaryKey val id: String,
+    val taskId: String? = null,
+    val stepIndex: Int = 0,
+    val toolName: String,
+    val argsSummary: String,
+    val resultSummary: String,
+    val isError: Boolean = false,
+    val requiredApproval: Boolean = false,
+    val approved: Boolean = true,
+    val durationMs: Long = 0L,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "task_checkpoints",
+    foreignKeys = [
+        ForeignKey(
+            entity = AgentTaskEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["taskId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("taskId")]
+)
+data class TaskCheckpointEntity(
+    @PrimaryKey val id: String,
+    val taskId: String,
+    val stepIndex: Int,
+    val screenPackage: String = "",
+    val stateSummary: String,
+    val timestampMs: Long = System.currentTimeMillis()
+)

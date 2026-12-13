@@ -6,36 +6,37 @@ import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
-import android.net.Uri
-import android.os.BatteryManager
 import android.os.Build
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.os.StatFs
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.computeruse.AccessibilityController
+import com.example.computeruse.AppAndBrowserController
+import com.example.computeruse.ComputerUseToolRegistry
+import com.example.computeruse.RegisteredToolSpec
+import com.example.computeruse.SafFileController
+import com.example.computeruse.SafetyPolicyManager
+import com.example.computeruse.ScreenCaptureManager
+import com.example.computeruse.TerminalExecutionEngine
+import com.example.data.local.AppDatabase
+import com.example.data.local.ToolExecutionLogEntity
 import com.example.data.network.GitHubRepository
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
@@ -46,6 +47,13 @@ class AgentToolExecutor(
     private val appContext = context.applicationContext
     private val mcpClient = McpClientManager()
     private val githubRepo = GitHubRepository()
+    private val db = AppDatabase.getInstance(appContext)
+    val safFiles = SafFileController(appContext, port)
+    val appBrowser = AppAndBrowserController(appContext, port)
+    val terminal = TerminalExecutionEngine(appContext).also {
+        SafetyPolicyManager.attachTerminalEngine(it)
+    }
+
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(18, TimeUnit.SECONDS)
@@ -53,7 +61,7 @@ class AgentToolExecutor(
         .build()
 
     val workspaceDir: File
-        get() = File(appContext.filesDir, "agent_workspace").apply { mkdirs() }
+        get() = safFiles.workspaceDir
 
     fun resolveSafeWorkspaceFile(rawPath: String): File? {
         val cleaned = rawPath.trim().trimStart('/').ifBlank { "index.html" }
@@ -91,27 +99,44 @@ class AgentToolExecutor(
         return ok
     }
 
+    fun activeToolSpecs(config: AgentConfig): List<RegisteredToolSpec> {
+        val enabledMcpIds = config.mcpServers.filter { it.isEnabled }.map { it.id }.toSet()
+        return ComputerUseToolRegistry.allTools.filter { spec ->
+            when (spec.category) {
+                "UI Control" -> config.allowComputerUse && "mcp_computer_use" in enabledMcpIds
+                "Terminal" -> config.allowComputerUse && "mcp_computer_use" in enabledMcpIds
+                "Files" -> "mcp_localhost_fs" in enabledMcpIds || config.allowComputerUse
+                "Browser & Web" -> {
+                    if (spec.canonicalName == "browser.open_url") config.allowPhoneTools || config.allowComputerUse
+                    else config.allowWebTools && "mcp_web_github" in enabledMcpIds
+                }
+                "Device" -> {
+                    if (spec.canonicalName in setOf("device.get_screen", "device.capture_screen", "device.press_back", "device.press_home", "device.launch_app", "device.list_apps", "device.wait")) {
+                        config.allowComputerUse || config.allowPhoneTools
+                    } else {
+                        config.allowPhoneTools && "mcp_phone_bridge" in enabledMcpIds
+                    }
+                }
+                else -> true
+            }
+        }
+    }
+
     fun buildAgentSystemPrompt(
         baseSystemPrompt: String,
         config: AgentConfig
     ): String {
-        val enabledMcpIds = config.mcpServers.filter { it.isEnabled }.map { it.id }.toSet()
+        val activeSpecs = activeToolSpecs(config)
         val toolLines = buildString {
-            val activeTools = AgentSkillsCatalog.builtInTools().filter { spec ->
-                when (spec.category) {
-                    "Localhost Workspace" -> "mcp_localhost_fs" in enabledMcpIds
-                    "Web & Research" -> config.allowWebTools && "mcp_web_github" in enabledMcpIds
-                    "GitHub & Code" -> config.allowWebTools && "mcp_web_github" in enabledMcpIds
-                    "Mobile Phone" -> config.allowPhoneTools && "mcp_phone_bridge" in enabledMcpIds
-                    else -> true
+            activeSpecs.forEach { t ->
+                val paramsHint = if (t.params.isEmpty()) "{}" else t.params.joinToString(", ") {
+                    "${it.name}:${it.type}${if (it.required) "*" else ""}"
                 }
-            }
-            activeTools.forEach { t ->
-                appendLine("- `${t.name}` (${t.category}): ${t.description} Args example: `${t.schemaHint}`")
+                appendLine("- `${t.wireName}` (alias `${t.canonicalName}`, ${t.category}): ${t.description} Params: `$paramsHint`")
             }
             config.mcpServers.filter { it.isEnabled && !it.isBuiltIn && it.discoveredTools.isNotEmpty() }.forEach { srv ->
                 srv.discoveredTools.forEach { remoteTool ->
-                    appendLine("- `mcp:${srv.id}:${remoteTool}` (MCP ${srv.name}): Remote MCP tool on ${srv.url}. Args JSON passed directly.")
+                    appendLine("- `mcp:${srv.id}:${remoteTool}` (MCP ${srv.name}): Remote MCP tool on ${srv.url}.")
                 }
             }
         }
@@ -120,10 +145,11 @@ class AgentToolExecutor(
         val skillsBlock = if (activeSkills.isEmpty()) {
             "(No active extra skills)"
         } else {
-            activeSkills.joinToString("\n") { s ->
-                "- **${s.name}**: ${s.instructions}"
-            }
+            activeSkills.joinToString("\n") { s -> "- **${s.name}**: ${s.instructions}" }
         }
+
+        val accState = AccessibilityController.refreshSystemPermissionState(appContext)
+        val screenState = ScreenCaptureManager.state.value
 
         return buildString {
             appendLine(config.systemInstructions.replace("8082", port.toString()))
@@ -133,96 +159,255 @@ class AgentToolExecutor(
                 appendLine(baseSystemPrompt.trim())
             }
             appendLine()
+            appendLine("CURRENT DEVICE PERMISSION SNAPSHOT:")
+            appendLine("- Accessibility UI Control: ${if (accState.isServiceBound) "ACTIVE (${accState.activePackage})" else if (accState.isEnabledInSettings) "ENABLED (waiting bind)" else "NOT GRANTED (user must enable in Settings)"}")
+            appendLine("- Screen Capture Vision: ${if (screenState.isCaptureActive) "ACTIVE (${screenState.lastCaptureWidth}x${screenState.lastCaptureHeight})" else "NOT GRANTED"}")
+            appendLine("- Localhost Workspace & Preview Base: http://127.0.0.1:$port/preview/")
+            appendLine()
             appendLine("ACTIVE SKILLS:")
             appendLine(skillsBlock)
             appendLine()
-            appendLine("AVAILABLE PRELOADED TOOLS (Localhost URL base: http://127.0.0.1:$port/preview/):")
+            appendLine("AVAILABLE LIVE TOOLS:")
             appendLine(toolLines.trimEnd())
         }
     }
 
     suspend fun executeToolCall(
         call: AgentToolCall,
-        config: AgentConfig
+        config: AgentConfig,
+        taskId: String? = null,
+        stepIndex: Int = 0
     ): String {
+        val startedMs = System.currentTimeMillis()
+        if (SafetyPolicyManager.isStopRequested()) {
+            return JSONObject().put("ok", false).put("error", "Execution aborted: Emergency STOP is active.").toString(2)
+        }
+
         val args = runCatching { JSONObject(call.argsJson.ifBlank { "{}" }) }.getOrDefault(JSONObject())
-        val result = when (call.name) {
-            "write_file" -> execWriteFile(args)
-            "read_file" -> execReadFile(args)
-            "list_files" -> execListFiles()
-            "delete_file" -> execDeleteFile(args)
-            "web_search" -> if (config.allowWebTools) execWebSearch(args) else "Web tools are disabled in Agent Hub."
-            "fetch_url" -> if (config.allowWebTools) execFetchUrl(args) else "Web tools are disabled in Agent Hub."
-            "github_repo" -> if (config.allowWebTools) execGitHubRepo(args) else "Web tools are disabled in Agent Hub."
-            "device_status" -> if (config.allowPhoneTools) execDeviceStatus() else "Phone tools are disabled in Agent Hub."
-            "clipboard_read" -> if (config.allowPhoneTools) execClipboardRead() else "Phone tools are disabled in Agent Hub."
-            "clipboard_write" -> if (config.allowPhoneTools) execClipboardWrite(args) else "Phone tools are disabled in Agent Hub."
-            "open_url" -> if (config.allowPhoneTools) execOpenUrl(args) else "Phone tools are disabled in Agent Hub."
-            "app_notify" -> if (config.allowPhoneTools) execAppNotify(args) else "Phone tools are disabled in Agent Hub."
-            else -> {
-                if (call.name.startsWith("mcp:")) {
-                    execRemoteMcp(call.name, args, config)
-                } else {
-                    "Unknown tool '${call.name}'. Available built-in tools: ${AgentSkillsCatalog.builtInTools().joinToString { it.name }}"
-                }
+        val spec = ComputerUseToolRegistry.findSpec(call.name)
+
+        if (spec == null && call.name.startsWith("mcp:")) {
+            val mcpRes = execRemoteMcp(call.name, args, config)
+            recordExecutionAudit(taskId, stepIndex, call.name, args, mcpRes, false, true, System.currentTimeMillis() - startedMs)
+            return mcpRes
+        }
+
+        if (spec == null) {
+            val err = JSONObject().apply {
+                put("ok", false)
+                put("error", "Unknown tool '${call.name}'.")
+            }.toString(2)
+            recordExecutionAudit(taskId, stepIndex, call.name, args, err, false, true, System.currentTimeMillis() - startedMs)
+            return err
+        }
+
+        val validationError = ComputerUseToolRegistry.validateArgs(spec, args)
+        if (validationError != null) {
+            val err = JSONObject().put("ok", false).put("error", validationError).toString(2)
+            recordExecutionAudit(taskId, stepIndex, spec.canonicalName, args, err, false, true, System.currentTimeMillis() - startedMs)
+            return err
+        }
+
+        SafetyPolicyManager.setConfirmationPolicy(config.requireApprovalForConsequential)
+        val approvalReason = SafetyPolicyManager.shouldPromptUser(spec, args)
+        var requiredApproval = false
+        var approved = true
+        if (approvalReason != null) {
+            requiredApproval = true
+            approved = SafetyPolicyManager.requestUserApproval(spec, approvalReason, args)
+            if (!approved) {
+                val denied = JSONObject().apply {
+                    put("ok", false)
+                    put("denied_by_user", true)
+                    put("error", "User denied or timed out approval for '${spec.canonicalName}': $approvalReason")
+                }.toString(2)
+                recordExecutionAudit(taskId, stepIndex, spec.canonicalName, args, denied, true, false, System.currentTimeMillis() - startedMs)
+                return denied
             }
         }
-        val isErr = result.startsWith("Error:")
-        AgentRepository.recordToolLog(call.name, result.take(140).replace('\n', ' '), isError = isErr)
+
+        val result = withTimeoutOrNull(spec.timeoutMs) {
+            dispatchCanonicalTool(spec.canonicalName, args, config)
+        } ?: JSONObject().apply {
+            put("ok", false)
+            put("error", "Tool '${spec.canonicalName}' timed out after ${spec.timeoutMs}ms.")
+        }.toString(2)
+
+        val elapsed = System.currentTimeMillis() - startedMs
+        recordExecutionAudit(taskId, stepIndex, spec.canonicalName, args, result, requiredApproval, approved, elapsed)
         return result
     }
 
-    private fun execWriteFile(args: JSONObject): String {
-        val path = args.optString("path").ifBlank { "index.html" }
-        val content = args.optString("content", "")
-        val target = resolveSafeWorkspaceFile(path)
-            ?: return "Error: Invalid workspace path '$path'."
-        return runCatching {
-            target.parentFile?.mkdirs()
-            target.writeText(content, Charsets.UTF_8)
-            AgentRepository.bumpWorkspaceVersion()
-            val rel = target.canonicalPath
-                .removePrefix(workspaceDir.canonicalPath)
-                .trimStart(File.separatorChar)
-                .replace(File.separatorChar, '/')
-            val url = "http://127.0.0.1:$port/preview/$rel"
-            "Saved '${rel}' (${content.toByteArray().size} bytes). Live URL on localhost: $url"
-        }.getOrElse { "Error: Failed to write '$path': ${it.message}" }
-    }
+    private suspend fun dispatchCanonicalTool(
+        canonicalName: String,
+        args: JSONObject,
+        config: AgentConfig
+    ): String {
+        return when (canonicalName) {
+            // Device tools
+            "device.get_info" -> appBrowser.getDeviceInfo()
+            "device.list_apps" -> appBrowser.listApps(
+                filter = args.optString("filter", ""),
+                includeSystem = args.optBoolean("include_system", true)
+            )
+            "device.launch_app" -> {
+                val target = args.optString("app").ifBlank { args.optString("package_name") }
+                appBrowser.launchApp(target)
+            }
+            "device.get_screen" -> execDeviceGetScreen()
+            "device.capture_screen" -> ScreenCaptureManager.captureScreen(appContext, port)
+            "device.press_back" -> AccessibilityController.pressBack()
+            "device.press_home" -> AccessibilityController.pressHome()
+            "device.wait" -> appBrowser.waitMs(args.optLong("ms", 1000L))
+            "device.clipboard_read" -> execClipboardRead()
+            "device.clipboard_write" -> execClipboardWrite(args)
+            "device.notify" -> execAppNotify(args)
 
-    private fun execReadFile(args: JSONObject): String {
-        val path = args.optString("path").ifBlank { "index.html" }
-        val target = resolveSafeWorkspaceFile(path) ?: return "Error: Invalid path '$path'."
-        if (!target.exists() || !target.isFile) return "Error: File '$path' does not exist in workspace."
-        val text = runCatching { target.readText(Charsets.UTF_8) }.getOrElse { return "Error: ${it.message}" }
-        return if (text.length > 10_000) {
-            text.take(10_000) + "\n...[truncated ${text.length - 10_000} chars]"
-        } else {
-            text
+            // UI Automation tools
+            "ui.get_hierarchy" -> AccessibilityController.getHierarchy(
+                maxDepth = args.optInt("max_depth", 10),
+                includeInvisible = args.optBoolean("include_invisible", false)
+            )
+            "ui.find_element" -> AccessibilityController.findElement(
+                query = args.optString("query"),
+                matchBy = args.optString("by", "any"),
+                index = args.optInt("index", 0)
+            )
+            "ui.tap" -> AccessibilityController.tap(
+                x = if (args.has("x")) args.optDouble("x", -1.0).toFloat() else -1f,
+                y = if (args.has("y")) args.optDouble("y", -1.0).toFloat() else -1f,
+                text = args.optString("text", ""),
+                viewId = args.optString("view_id", "")
+            )
+            "ui.long_press" -> AccessibilityController.longPress(
+                x = if (args.has("x")) args.optDouble("x", -1.0).toFloat() else -1f,
+                y = if (args.has("y")) args.optDouble("y", -1.0).toFloat() else -1f,
+                text = args.optString("text", ""),
+                viewId = args.optString("view_id", ""),
+                durationMs = args.optLong("duration_ms", 650L)
+            )
+            "ui.type_text" -> AccessibilityController.typeText(
+                text = args.optString("text", ""),
+                targetHint = args.optString("target_hint", ""),
+                viewId = args.optString("view_id", ""),
+                clearFirst = args.optBoolean("clear_first", true),
+                submit = args.optBoolean("submit", false)
+            )
+            "ui.scroll" -> AccessibilityController.scroll(args.optString("direction", "down"))
+            "ui.swipe" -> AccessibilityController.swipe(
+                startX = args.optDouble("start_x", 500.0).toFloat(),
+                startY = args.optDouble("start_y", 1200.0).toFloat(),
+                endX = args.optDouble("end_x", 500.0).toFloat(),
+                endY = args.optDouble("end_y", 400.0).toFloat(),
+                durationMs = args.optLong("duration_ms", 350L)
+            )
+
+            // File System & Workspace tools
+            "files.list" -> safFiles.listFiles(args.optString("path", ""))
+            "files.read" -> safFiles.readFile(args.optString("path", ""))
+            "files.write" -> safFiles.writeFile(
+                rawPath = args.optString("path", "index.html"),
+                content = args.optString("content", "")
+            )
+            "files.create_directory" -> safFiles.createDirectory(args.optString("path", ""))
+            "files.copy" -> safFiles.copyFile(
+                sourcePath = args.optString("source_path", ""),
+                destPath = args.optString("dest_path", "")
+            )
+            "files.move" -> safFiles.moveFile(
+                sourcePath = args.optString("source_path", ""),
+                destPath = args.optString("dest_path", "")
+            )
+            "files.rename" -> safFiles.renameFile(
+                rawPath = args.optString("path", ""),
+                newName = args.optString("new_name", "")
+            )
+            "files.delete" -> safFiles.deleteFile(args.optString("path", ""))
+
+            // Browser, Web & GitHub tools
+            "browser.open_url" -> appBrowser.openUrl(args.optString("url", ""))
+            "browser.get_page_content" -> {
+                if (config.allowWebTools) appBrowser.getPageContent(args.optString("url", ""))
+                else JSONObject().put("ok", false).put("error", "Web tools are disabled in Agent Hub.").toString(2)
+            }
+            "web.search" -> {
+                if (config.allowWebTools) execWebSearch(args)
+                else JSONObject().put("ok", false).put("error", "Web tools are disabled in Agent Hub.").toString(2)
+            }
+            "github.repo" -> {
+                if (config.allowWebTools) execGitHubRepo(args)
+                else JSONObject().put("ok", false).put("error", "Web tools are disabled in Agent Hub.").toString(2)
+            }
+
+            // Controlled Terminal tools
+            "terminal.execute" -> terminal.execute(
+                command = args.optString("command", ""),
+                timeoutSec = args.optInt("timeout_sec", 20)
+            )
+            "terminal.get_process" -> terminal.getProcess(args.optString("process_id", ""))
+            "terminal.stop_process" -> terminal.stopProcess(args.optString("process_id", ""))
+
+            else -> JSONObject().put("ok", false).put("error", "Unimplemented tool '$canonicalName'").toString(2)
         }
     }
 
-    private fun execListFiles(): String {
-        val files = listWorkspaceFiles()
-        if (files.isEmpty()) return "Workspace is empty. Use write_file(\"index.html\", ...) to publish a site on http://127.0.0.1:$port/preview/."
-        return files.joinToString("\n") { f ->
-            "- ${f.path} (${f.sizeBytes} bytes) -> ${f.previewUrl}"
+    private suspend fun execDeviceGetScreen(): String {
+        val accJson = runCatching { JSONObject(AccessibilityController.getHierarchy()) }.getOrDefault(JSONObject())
+        val screenState = ScreenCaptureManager.state.value
+        val captureJson = if (screenState.isCaptureActive) {
+            runCatching { JSONObject(ScreenCaptureManager.captureScreen(appContext, port)) }.getOrNull()
+        } else null
+
+        val out = JSONObject().apply {
+            put("ok", accJson.optBoolean("ok", false) || captureJson?.optBoolean("ok", false) == true)
+            put("accessibility_available", accJson.optBoolean("ok", false))
+            put("screen_capture_available", screenState.isCaptureActive)
+            put("ui_hierarchy", accJson)
+            if (captureJson != null) put("screen_capture", captureJson)
+            if (!accJson.optBoolean("ok", false) && !screenState.isCaptureActive) {
+                put("requires_permission", "ACCESSIBILITY_OR_MEDIA_PROJECTION")
+                put("error", "Neither Accessibility UI Control nor Screen Capture is granted yet. Ask the user to enable them in Control Hub.")
+            }
         }
+        return out.toString(2)
     }
 
-    private fun execDeleteFile(args: JSONObject): String {
-        val path = args.optString("path")
-        if (path.isBlank()) return "Error: 'path' is required."
-        return if (deleteWorkspaceFile(path)) {
-            "Deleted '$path' from workspace."
-        } else {
-            "Error: File '$path' not found."
+    private suspend fun recordExecutionAudit(
+        taskId: String?,
+        stepIndex: Int,
+        toolName: String,
+        args: JSONObject,
+        result: String,
+        requiredApproval: Boolean,
+        approved: Boolean,
+        durationMs: Long
+    ) {
+        val parsed = runCatching { JSONObject(result) }.getOrNull()
+        val isErr = if (parsed != null && parsed.has("ok")) !parsed.optBoolean("ok", true) else result.startsWith("Error:")
+        val summary = result.lines().firstOrNull { it.trim().isNotBlank() && it.trim() != "{" }?.take(140) ?: result.take(140)
+        AgentRepository.recordToolLog(toolName, summary, isError = isErr)
+        SafetyPolicyManager.recordAction(toolName, if (isErr) "error" else "ok", summary, isError = isErr)
+        runCatching {
+            db.taskDao().insertToolLog(
+                ToolExecutionLogEntity(
+                    id = "log_${UUID.randomUUID().toString().take(10)}",
+                    taskId = taskId,
+                    stepIndex = stepIndex,
+                    toolName = toolName,
+                    argsSummary = args.toString().take(300),
+                    resultSummary = summary,
+                    isError = isErr,
+                    requiredApproval = requiredApproval,
+                    approved = approved,
+                    durationMs = durationMs
+                )
+            )
         }
     }
 
     private suspend fun execWebSearch(args: JSONObject): String = withContext(Dispatchers.IO) {
         val query = args.optString("query").trim()
-        if (query.isBlank()) return@withContext "Error: 'query' is required."
+        if (query.isBlank()) return@withContext JSONObject().put("ok", false).put("error", "'query' is required.").toString(2)
         val encoded = URLEncoder.encode(query, "UTF-8")
         val sb = StringBuilder()
 
@@ -236,9 +421,7 @@ class AgentToolExecutor(
                     val obj = JSONObject(resp.body?.string().orEmpty())
                     val abs = obj.optString("AbstractText")
                     val absUrl = obj.optString("AbstractURL")
-                    if (abs.isNotBlank()) {
-                        sb.appendLine("DuckDuckGo Instant Answer: $abs ($absUrl)")
-                    }
+                    if (abs.isNotBlank()) sb.appendLine("DuckDuckGo Instant Answer: $abs ($absUrl)")
                     val topics = obj.optJSONArray("RelatedTopics") ?: JSONArray()
                     var count = 0
                     for (i in 0 until topics.length()) {
@@ -301,40 +484,10 @@ class AgentToolExecutor(
         if (sb.isBlank()) "No results found for '$query'." else sb.toString().trim()
     }
 
-    private suspend fun execFetchUrl(args: JSONObject): String = withContext(Dispatchers.IO) {
-        val url = args.optString("url").trim()
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            return@withContext "Error: url must start with http:// or https://"
-        }
-        runCatching {
-            val req = Request.Builder()
-                .url(url)
-                .addHeader("User-Agent", "ArchCode-Agent/1.0")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) return@use "Error: HTTP ${resp.code} fetching $url"
-                val contentType = resp.header("Content-Type").orEmpty()
-                val text = if (contentType.contains("html", ignoreCase = true)) {
-                    raw.replace(Regex("<script[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), " ")
-                        .replace(Regex("<style[^>]*>[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
-                        .replace(Regex("<[^>]+>"), " ")
-                        .replace(Regex("\\s+"), " ")
-                        .trim()
-                } else {
-                    raw.trim()
-                }
-                if (text.length > 6000) text.take(6000) + "\n...[truncated]" else text
-            }
-        }.getOrElse { "Error: Fetch failed: ${it.message}" }
-    }
-
     private suspend fun execGitHubRepo(args: JSONObject): String {
-        val repoSpec = args.optString("repo").trim()
-            .removePrefix("https://github.com/")
-            .trim('/')
+        val repoSpec = args.optString("repo").trim().removePrefix("https://github.com/").trim('/')
         val parts = repoSpec.split("/").filter { it.isNotBlank() }
-        if (parts.size < 2) return "Error: Provide repo as 'owner/repo'."
+        if (parts.size < 2) return JSONObject().put("ok", false).put("error", "Provide repo as 'owner/repo'.").toString(2)
         val owner = parts[0]
         val repo = parts[1]
         val branch = args.optString("branch", "main").ifBlank { "main" }
@@ -344,15 +497,13 @@ class AgentToolExecutor(
             val meta = githubRepo.fetchRepoMeta(owner, repo).getOrNull()
             val targetBranch = meta?.defaultBranch ?: branch
             val items = githubRepo.fetchContents(owner, repo, "", targetBranch)
-                .getOrElse { return "Error: ${it.message}" }
+                .getOrElse { return JSONObject().put("ok", false).put("error", "${it.message}").toString(2) }
             buildString {
                 if (meta != null) {
                     appendLine("${meta.owner}/${meta.repo} (${meta.stars}★, branch: $targetBranch): ${meta.description}")
                 }
                 appendLine("Files:")
-                items.take(40).forEach { item ->
-                    appendLine("- [${item.type}] ${item.path}")
-                }
+                items.take(40).forEach { item -> appendLine("- [${item.type}] ${item.path}") }
             }.trim()
         } else {
             val fileRes = githubRepo.fetchFileContent(owner, repo, path, branch)
@@ -370,71 +521,20 @@ class AgentToolExecutor(
         }
     }
 
-    private fun execDeviceStatus(): String {
-        val batIntent = appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val level = batIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-        val scale = batIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-        val pct = if (level >= 0 && scale > 0) (level * 100) / scale else -1
-        val plugged = (batIntent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
-
-        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-        val netDesc = when {
-            caps == null -> "Offline"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
-            else -> "Connected"
-        }
-
-        val stat = StatFs(Environment.getDataDirectory().path)
-        val freeMb = (stat.availableBytes / (1024 * 1024))
-        val totalMb = (stat.totalBytes / (1024 * 1024))
-        val nowStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.getDefault()).format(Date())
-
-        return JSONObject().apply {
-            put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
-            put("android_sdk", Build.VERSION.SDK_INT)
-            put("android_release", Build.VERSION.RELEASE)
-            put("battery_percent", pct)
-            put("charging", plugged)
-            put("network", netDesc)
-            put("storage_free_mb", freeMb)
-            put("storage_total_mb", totalMb)
-            put("local_time", nowStr)
-            put("localhost_url", "http://127.0.0.1:$port")
-        }.toString(2)
-    }
-
     private suspend fun execClipboardRead(): String = withMainLooper {
         val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val text = cm.primaryClip?.getItemAt(0)?.coerceToText(appContext)?.toString().orEmpty()
-        if (text.isBlank()) "Clipboard is empty." else "Clipboard text:\n$text"
+        JSONObject().put("ok", true).put("text", text).toString(2)
     }
 
     private suspend fun execClipboardWrite(args: JSONObject): String {
         val text = args.optString("text", "")
-        if (text.isBlank()) return "Error: 'text' is required."
+        if (text.isBlank()) return JSONObject().put("ok", false).put("error", "'text' is required.").toString(2)
         return withMainLooper {
             val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("ArchCode Agent", text))
-            "Copied ${text.length} characters to Android clipboard."
+            JSONObject().put("ok", true).put("copied_chars", text.length).toString(2)
         }
-    }
-
-    private fun execOpenUrl(args: JSONObject): String {
-        val url = args.optString("url").trim()
-        if (url.isBlank()) return "Error: 'url' is required."
-        val allowed = url.startsWith("http://") || url.startsWith("https://") ||
-            url.startsWith("geo:") || url.startsWith("tel:") || url.startsWith("mailto:")
-        if (!allowed) return "Error: Unsupported URI scheme."
-        return runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            appContext.startActivity(intent)
-            "Opened '$url' on your phone."
-        }.getOrElse { "Error: Could not open URI: ${it.message}" }
     }
 
     private fun execAppNotify(args: JSONObject): String {
@@ -445,16 +545,14 @@ class AgentToolExecutor(
                 appContext,
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) return "Notification permission not granted yet; alert text: $message"
+            if (!granted) {
+                return JSONObject().put("ok", false).put("error", "Notification permission not granted yet.").toString(2)
+            }
         }
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             nm.createNotificationChannel(
-                NotificationChannel(
-                    "archcode_agent_alerts",
-                    "Agent Alerts",
-                    NotificationManager.IMPORTANCE_DEFAULT
-                )
+                NotificationChannel("archcode_agent_alerts", "Agent Alerts", NotificationManager.IMPORTANCE_DEFAULT)
             )
         }
         val notif = NotificationCompat.Builder(appContext, "archcode_agent_alerts")
@@ -464,7 +562,7 @@ class AgentToolExecutor(
             .setAutoCancel(true)
             .build()
         nm.notify((System.currentTimeMillis() and 0xFFFF).toInt(), notif)
-        return "Notification sent: '$title' — $message"
+        return JSONObject().put("ok", true).put("title", title).put("message", message).toString(2)
     }
 
     private suspend fun execRemoteMcp(
@@ -473,13 +571,13 @@ class AgentToolExecutor(
         config: AgentConfig
     ): String {
         val parts = compositeName.removePrefix("mcp:").split(":", limit = 2)
-        if (parts.size < 2) return "Error: Malformed MCP tool name '$compositeName'."
+        if (parts.size < 2) return JSONObject().put("ok", false).put("error", "Malformed MCP tool '$compositeName'").toString(2)
         val serverId = parts[0]
         val toolName = parts[1]
         val server = config.mcpServers.firstOrNull { it.id == serverId && it.isEnabled }
-            ?: return "Error: MCP server '$serverId' is not enabled."
+            ?: return JSONObject().put("ok", false).put("error", "MCP server '$serverId' is not enabled.").toString(2)
         return mcpClient.callTool(server, toolName, args)
-            .getOrElse { "Error: MCP '${server.name}' failed: ${it.message}" }
+            .getOrElse { JSONObject().put("ok", false).put("error", "MCP '${server.name}' failed: ${it.message}").toString(2) }
     }
 
     private suspend fun <T> withMainLooper(block: () -> T): T =
@@ -487,9 +585,7 @@ class AgentToolExecutor(
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 cont.resume(block())
             } else {
-                Handler(Looper.getMainLooper()).post {
-                    cont.resume(block())
-                }
+                Handler(Looper.getMainLooper()).post { cont.resume(block()) }
             }
         }
 
@@ -502,6 +598,26 @@ class AgentToolExecutor(
         private val moshiParser = Moshi.Builder().build()
         private val mapType = Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
         private val mapAdapter = moshiParser.adapter<Map<String, Any?>>(mapType)
+
+        fun parseOpenAiToolCalls(messageObj: JSONObject?): List<AgentToolCall> {
+            val arr = messageObj?.optJSONArray("tool_calls") ?: return emptyList()
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    val tc = arr.optJSONObject(i) ?: continue
+                    val id = tc.optString("id", "call_${i}_${System.currentTimeMillis()}")
+                    val fn = tc.optJSONObject("function") ?: continue
+                    val name = fn.optString("name").trim()
+                    if (name.isBlank()) continue
+                    val rawArgs = fn.opt("arguments")
+                    val argsStr = when (rawArgs) {
+                        is JSONObject -> rawArgs.toString()
+                        is String -> rawArgs.ifBlank { "{}" }
+                        else -> "{}"
+                    }
+                    add(AgentToolCall(name = name, argsJson = argsStr, callId = id))
+                }
+            }
+        }
 
         fun parseToolCalls(modelOutput: String): List<AgentToolCall> {
             return TOOL_CALL_REGEX.findAll(modelOutput).mapNotNull { match ->
@@ -520,7 +636,7 @@ class AgentToolExecutor(
                             is String -> argsVal
                             else -> "{}"
                         }
-                        AgentToolCall(name = name, argsJson = argsStr)
+                        AgentToolCall(name = name, argsJson = argsStr, callId = "xml_${UUID.randomUUID().toString().take(8)}")
                     }
                 }.getOrNull()
             }.toList()

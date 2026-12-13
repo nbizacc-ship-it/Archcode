@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,6 +65,10 @@ import com.example.agent.AgentConfig
 import com.example.agent.AgentSkillsCatalog
 import com.example.agent.AgentToolLog
 import com.example.agent.AgentWorkspaceFile
+import com.example.computeruse.SafetyDashboardState
+import com.example.computeruse.ScreenCaptureState
+import com.example.data.local.AgentTaskEntity
+import com.example.data.local.ToolExecutionLogEntity
 import com.example.ui.theme.LocalRiceTokens
 
 @Composable
@@ -72,6 +77,10 @@ fun AgentStudioScreen(
     workspaceFiles: List<AgentWorkspaceFile>,
     toolLogs: List<AgentToolLog>,
     proxyPort: Int,
+    safetyDashboard: SafetyDashboardState,
+    screenCaptureState: ScreenCaptureState,
+    recentTasks: List<AgentTaskEntity>,
+    persistedLogs: List<ToolExecutionLogEntity>,
     onRefreshWorkspace: () -> Unit,
     onUpdateConfig: ((AgentConfig) -> AgentConfig) -> Unit,
     onToggleSkill: (String, Boolean) -> Unit,
@@ -85,6 +94,19 @@ fun AgentStudioScreen(
     onOpenLocalUrl: (String) -> Unit,
     onDeleteWorkspaceFile: (String) -> Unit,
     onResetDefaults: () -> Unit,
+    onToggleComputerUse: (Boolean) -> Unit,
+    onSetConfirmationPolicy: (Boolean) -> Unit,
+    onStartComputerUseTask: (String) -> Unit,
+    onEmergencyStop: () -> Unit,
+    onResolveApproval: (String, Boolean) -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onRequestScreenCapture: () -> Unit,
+    onStopScreenCapture: () -> Unit,
+    onRequestSafFolder: () -> Unit,
+    onRemoveSafFolder: (String) -> Unit,
+    onStopProcess: (String) -> Unit,
+    onDeleteTask: (String) -> Unit,
+    onRefreshDashboard: () -> Unit,
     onNotify: (String) -> Unit
 ) {
     val tokens = LocalRiceTokens.current
@@ -96,6 +118,7 @@ fun AgentStudioScreen(
 
     LaunchedEffect(Unit) {
         onRefreshWorkspace()
+        onRefreshDashboard()
     }
 
     LazyColumn(
@@ -164,6 +187,20 @@ fun AgentStudioScreen(
                     tag = "toggle_web_tools",
                     onCheckedChange = { enabled -> onUpdateConfig { it.copy(allowWebTools = enabled) } }
                 )
+                AgentToggleRow(
+                    title = "Autonomous Computer Use (27 Tools)",
+                    subtitle = "Accessibility UI automation, Screen Vision, SAF files & confined shell",
+                    checked = agentConfig.allowComputerUse,
+                    tag = "toggle_computer_use",
+                    onCheckedChange = onToggleComputerUse
+                )
+                AgentToggleRow(
+                    title = "Confirm Consequential Actions",
+                    subtitle = "Require explicit Approve/Deny dialog for shell, delete, move, rename",
+                    checked = agentConfig.requireApprovalForConsequential,
+                    tag = "toggle_confirm_consequential",
+                    onCheckedChange = onSetConfirmationPolicy
+                )
             }
         }
 
@@ -175,6 +212,7 @@ fun AgentStudioScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val tabs = listOf(
+                    "Computer Use" to Icons.Default.TouchApp,
                     "Localhost Sites (${workspaceFiles.size})" to Icons.Default.Language,
                     "Skills & CLAUDE.md (${agentConfig.skills.count { it.isEnabled }})" to Icons.Default.Extension,
                     "MCP & Tools (${agentConfig.mcpServers.count { it.isEnabled }})" to Icons.Default.Hub
@@ -183,7 +221,7 @@ fun AgentStudioScreen(
                     val selected = selectedTab == idx
                     Row(
                         modifier = Modifier
-                            .height(44.dp)
+                            .height(48.dp)
                             .clip(shape)
                             .background(if (selected) tokens.accent.copy(alpha = 0.18f) else tokens.surface)
                             .border(1.dp, if (selected) tokens.accent else tokens.border, shape)
@@ -206,6 +244,28 @@ fun AgentStudioScreen(
         }
 
         if (selectedTab == 0) {
+            item {
+                ComputerUsePanel(
+                    safetyDashboard = safetyDashboard,
+                    screenCaptureState = screenCaptureState,
+                    recentTasks = recentTasks,
+                    persistedLogs = persistedLogs,
+                    onStartTask = onStartComputerUseTask,
+                    onEmergencyStop = onEmergencyStop,
+                    onResolveApproval = onResolveApproval,
+                    onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                    onRequestScreenCapture = onRequestScreenCapture,
+                    onStopScreenCapture = onStopScreenCapture,
+                    onRequestSafFolder = onRequestSafFolder,
+                    onRemoveSafFolder = onRemoveSafFolder,
+                    onStopProcess = onStopProcess,
+                    onDeleteTask = onDeleteTask,
+                    onRefreshDashboard = onRefreshDashboard
+                )
+            }
+        }
+
+        if (selectedTab == 1) {
             item {
                 Column(
                     modifier = Modifier
@@ -390,7 +450,7 @@ fun AgentStudioScreen(
             }
         }
 
-        if (selectedTab == 1) {
+        if (selectedTab == 2) {
             item {
                 Column(
                     modifier = Modifier
@@ -521,7 +581,7 @@ fun AgentStudioScreen(
             }
         }
 
-        if (selectedTab == 2) {
+        if (selectedTab == 3) {
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

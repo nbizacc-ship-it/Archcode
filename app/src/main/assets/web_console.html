@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ArchCode Agent // Localhost</title>
+  <title>ArchCode // Mobile Computer Use &amp; Localhost</title>
   <style>
     :root {
       --bg: #11111b;
@@ -15,6 +15,7 @@
       --accent: #89b4fa;
       --peach: #fab387;
       --green: #a6e3a1;
+      --amber: #f9e2af;
       --red: #f38ba8;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -36,6 +37,9 @@
       background: var(--surface);
       border-bottom: 1px solid var(--border);
       font-size: 12px;
+      position: sticky;
+      top: 0;
+      z-index: 20;
     }
     .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; color: var(--accent); }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); display: inline-block; }
@@ -49,38 +53,61 @@
       padding: 7px 10px;
       font-size: 12px;
     }
-    button { cursor: pointer; font-weight: 600; }
+    button { cursor: pointer; font-weight: 600; min-height: 36px; }
     button.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); }
     button.secondary { border-color: var(--peach); color: var(--peach); }
     button.green { border-color: var(--green); color: var(--green); }
+    button.danger { background: var(--red); color: var(--bg); border-color: var(--red); }
     .main {
       flex: 1;
       display: flex;
       flex-direction: column;
-      max-width: 920px;
+      max-width: 960px;
       width: 100%;
       margin: 0 auto;
       padding: 14px;
       gap: 12px;
     }
-    .crab-card {
-      background: var(--surface);
+    .hero-card {
+      background: linear-gradient(135deg, #181825 0%, #1e1e2e 100%);
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 12px;
+      border-radius: 10px;
+      padding: 12px 14px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 14px;
       flex-wrap: wrap;
     }
-    .crab-art { color: var(--peach); font-size: 12px; line-height: 1.2; white-space: pre; }
+    .ascii-hero {
+      font-size: 8.5px;
+      line-height: 1.05;
+      white-space: pre;
+      color: var(--peach);
+      letter-spacing: 0;
+      user-select: none;
+    }
+    .status-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+    .badge { font-size: 10.5px; padding: 3px 7px; border-radius: 5px; border: 1px solid var(--border); font-weight: 600; }
+    .badge.ok { color: var(--green); border-color: var(--green); background: rgba(166, 227, 161, 0.08); }
+    .badge.warn { color: var(--amber); border-color: var(--amber); background: rgba(249, 226, 175, 0.08); }
+    .badge.err { color: var(--red); border-color: var(--red); background: rgba(243, 139, 168, 0.08); }
+    .approval-banner {
+      display: none;
+      background: rgba(249, 226, 175, 0.12);
+      border: 1.5px solid var(--amber);
+      border-radius: 8px;
+      padding: 12px;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .approval-banner.open { display: flex; }
     .messages {
       flex: 1;
       display: flex;
       flex-direction: column;
       gap: 10px;
-      min-height: 280px;
+      min-height: 260px;
       overflow-y: auto;
     }
     .msg {
@@ -105,6 +132,25 @@
       margin: 8px 0;
       white-space: pre;
     }
+    .tool-timeline {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-bottom: 8px;
+    }
+    .tool-pill {
+      font-size: 11px;
+      padding: 5px 8px;
+      border-radius: 5px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .tool-pill.done { border-color: rgba(166, 227, 161, 0.45); color: var(--green); }
+    .tool-pill.err { border-color: rgba(243, 139, 168, 0.45); color: var(--red); }
     .link-bar {
       display: flex;
       flex-wrap: wrap;
@@ -142,7 +188,7 @@
       font-size: 13px;
     }
     .modal-backdrop {
-      position: fixed; inset: 0; background: rgba(0,0,0,0.68); z-index: 999;
+      position: fixed; inset: 0; background: rgba(0,0,0,0.72); z-index: 999;
       display: none; align-items: center; justify-content: center; padding: 14px;
     }
     .modal-backdrop.open { display: flex; }
@@ -151,7 +197,7 @@
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 16px;
-      max-width: 620px;
+      max-width: 680px;
       width: 100%;
       max-height: 88vh;
       overflow-y: auto;
@@ -168,45 +214,57 @@
       border: 1px solid var(--border);
       border-radius: 6px;
     }
-    .provider-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; gap: 8px; }
-    .badge { font-size: 10px; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border); }
-    .badge.ok { color: var(--green); border-color: var(--green); }
-    .badge.warn { color: var(--peach); border-color: var(--peach); }
+    .provider-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; gap: 8px; flex-wrap: wrap; }
     .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
     .tabs button.active { background: var(--accent); color: var(--bg); border-color: var(--accent); }
     label.check { display: flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer; }
+    img.screen-preview { max-width: 100%; max-height: 220px; border-radius: 6px; border: 1px solid var(--border); object-fit: contain; background: #000; }
   </style>
 </head>
 <body>
   <div class="waybar">
     <div class="brand">
       <span class="dot"></span>
-      <span>ARCHCODE // Agent & Localhost</span>
+      <span>ARCHCODE // Computer Use &amp; Localhost</span>
     </div>
     <div class="controls">
       <select id="modelSelect"></select>
       <button class="green" onclick="openPreview()">Live Site (/preview/)</button>
-      <button class="secondary" onclick="openAgentHub()">Agent & MCP Hub</button>
+      <button class="secondary" onclick="openAgentHub('computer_use')">Computer Use</button>
+      <button onclick="openAgentHub('sites')">Agent &amp; MCP</button>
       <button onclick="openKeys()">Keys</button>
+      <button class="danger" onclick="emergencyStop()">STOP</button>
       <button onclick="clearChat()">Clear</button>
     </div>
   </div>
 
   <div class="main">
-    <div class="crab-card">
-      <div>
-        <div style="font-weight:700;color:var(--accent);margin-bottom:4px;">Agent Mode Active · Live /preview/ + Phone + Web + MCP</div>
-        <div style="font-size:11px;color:var(--muted);" id="statusLine">Zero-key routing ready. Ask to build a website, search the web, inspect GitHub, or read phone telemetry.</div>
+    <div class="hero-card">
+      <div style="flex:1;min-width:230px;">
+        <div style="font-weight:700;color:var(--accent);margin-bottom:4px;">Mobile Computer Use Engine · 27 Tools · Zero-Key Routing</div>
+        <div style="font-size:11px;color:var(--muted);" id="statusLine">Autonomous Accessibility UI, Screen Vision, SAF Files, Confined Shell, Localhost Hosting &amp; Web Search.</div>
+        <div class="status-chips" id="heroStatusChips"></div>
       </div>
-      <div class="crab-art" id="crabArt"> ▐▛███▜▌
-▝▜█████▛▘
-  ▘▘ ▝▝</div>
+      <div class="ascii-hero" id="crabArt"></div>
+    </div>
+
+    <div class="approval-banner" id="approvalBanner">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <strong style="color:var(--amber);" id="approvalTitle">Approval Required</strong>
+        <span class="badge warn" id="approvalCat"></span>
+      </div>
+      <div style="font-size:12px;" id="approvalReason"></div>
+      <div style="font-size:11px;color:var(--muted);" id="approvalArgs"></div>
+      <div style="display:flex;gap:8px;">
+        <button class="green" onclick="resolvePendingApproval(true)">Approve</button>
+        <button class="danger" onclick="resolvePendingApproval(false)">Deny</button>
+      </div>
     </div>
 
     <div class="messages" id="messages"></div>
 
     <div class="composer">
-      <textarea id="promptInput" placeholder="Ask ArchCode Agent (e.g. 'Make me a cozy portfolio website on localhost' or 'Check phone battery & storage')..."></textarea>
+      <textarea id="promptInput" placeholder="Give ArchCode a goal (e.g. 'Open Chrome & search Android docs', 'Build a portfolio on localhost', 'Check battery & active UI')..."></textarea>
       <button class="primary" id="sendBtn" onclick="sendMessage()">Send</button>
     </div>
   </div>
@@ -214,7 +272,7 @@
   <div class="modal-backdrop" id="keysModal">
     <div class="modal">
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong>Free Provider Keys & Routing</strong>
+        <strong>Free Provider Keys &amp; Routing</strong>
         <button onclick="closeKeys()">Close</button>
       </div>
       <div style="font-size:11px;color:var(--muted);">Keys stay locally on your phone inside ArchCode storage.</div>
@@ -225,12 +283,13 @@
   <div class="modal-backdrop" id="agentModal">
     <div class="modal">
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong>Agent Hub // Tools · Skills · MCP · Workspace</strong>
+        <strong>Control Hub // Computer Use · Sites · Skills · MCP</strong>
         <button onclick="closeAgentHub()">Close</button>
       </div>
       <div class="tabs">
-        <button id="tabBtn_sites" class="active" onclick="switchAgentTab('sites')">Workspace (/preview/)</button>
-        <button id="tabBtn_skills" onclick="switchAgentTab('skills')">Skills & Instructions</button>
+        <button id="tabBtn_computer_use" class="active" onclick="switchAgentTab('computer_use')">Computer Use</button>
+        <button id="tabBtn_sites" onclick="switchAgentTab('sites')">Workspace (/preview/)</button>
+        <button id="tabBtn_skills" onclick="switchAgentTab('skills')">Skills &amp; CLAUDE.md</button>
         <button id="tabBtn_mcp" onclick="switchAgentTab('mcp')">MCP Servers</button>
       </div>
       <div id="agentTabBody" style="display:flex;flex-direction:column;gap:8px;"></div>
@@ -240,23 +299,38 @@
   <script>
     const history = [];
     let streaming = false;
-    let currentAgentTab = "sites";
+    let currentAbort = null;
+    let currentAgentTab = "computer_use";
     let cachedAgentState = null;
+    let cachedCuState = null;
+    let pendingApprovalId = null;
 
     const crabFrames = [
-      " ▐▛███▜▌\n▝▜█████▛▘\n  ▘▘ ▝▝",
-      " ▐▛◉█◉▜▌\n▝▜█████▛▘\n ▘▘   ▝▝",
-      " ▐▛███▜▌\n▀▜█████▛▀\n  ▘▘ ▝▝"
+      "      ▄▄▄▄████████████▄▄▄▄      \n" +
+      "   ▄████████████████████████▄   \n" +
+      "  ███▀▀  ██████████████  ▀▀███  \n" +
+      " ████ ◉█ ██████████████ █◉ ████ \n" +
+      " ██████████████████████████████ \n" +
+      "  ▀██████████████████████████▀  \n" +
+      "   ▐█▀  ▐█▀    ▀▀    ▀█▌  ▀█▌   \n" +
+      "  ▄█▀   ▀              ▀   ▀█▄  ",
+      "      ▄▄▄▄████████████▄▄▄▄      \n" +
+      "   ▄████████████████████████▄   \n" +
+      "  ███▀▀  ██████████████  ▀▀███  \n" +
+      " ████ ◈█ ██████████████ █◈ ████ \n" +
+      " ████████████▀▀██▀▀████████████ \n" +
+      "  ▀██████████████████████████▀  \n" +
+      "   ▐█▀  ▐█▌   ▐██▌   ▐█▌  ▀█▌   \n" +
+      "  ▄█▀    ▀            ▀    ▀█▄  "
     ];
     let frameIdx = 0;
+    document.getElementById("crabArt").textContent = crabFrames[0];
     setInterval(() => {
       frameIdx = (frameIdx + 1) % crabFrames.length;
       document.getElementById("crabArt").textContent = crabFrames[frameIdx];
-    }, streaming ? 220 : 700);
+    }, 650);
 
-    function openPreview() {
-      window.open("/preview/", "_blank");
-    }
+    function openPreview() { window.open("/preview/", "_blank"); }
 
     async function loadModels() {
       try {
@@ -275,8 +349,71 @@
       }
     }
 
+    async function pollComputerUse() {
+      try {
+        const res = await fetch("/api/computer-use");
+        if (!res.ok) return;
+        cachedCuState = await res.json();
+        renderHeroChips(cachedCuState);
+        renderApprovalBanner(cachedCuState.pendingApproval || null);
+        if (document.getElementById("agentModal").classList.contains("open") && currentAgentTab === "computer_use") {
+          renderAgentTab();
+        }
+      } catch (_) {}
+    }
+
+    function renderHeroChips(st) {
+      const box = document.getElementById("heroStatusChips");
+      if (!st || !box) return;
+      box.innerHTML = `
+        <span class="badge ${st.accessibilityBound ? "ok" : "warn"}">${st.accessibilityBound ? "Accessibility: BOUND" : "Accessibility: OFF"}</span>
+        <span class="badge ${st.screenCaptureActive ? "ok" : "warn"}">${st.screenCaptureActive ? "Screen Vision: LIVE" : "Screen Vision: OFF"}</span>
+        <span class="badge ok">Tools: ${st.toolsCount || 27}</span>
+        ${st.isTaskRunning ? `<span class="badge ok">RUNNING: ${escapeHtml(st.activeTaskCurrentAction || "")}</span>` : ""}
+      `;
+    }
+
+    function renderApprovalBanner(pending) {
+      const banner = document.getElementById("approvalBanner");
+      if (!pending) {
+        pendingApprovalId = null;
+        banner.classList.remove("open");
+        return;
+      }
+      pendingApprovalId = pending.id;
+      document.getElementById("approvalTitle").textContent = "Approval Required: " + pending.toolName;
+      document.getElementById("approvalCat").textContent = pending.category || "Safety Gate";
+      document.getElementById("approvalReason").textContent = pending.reason || "";
+      document.getElementById("approvalArgs").textContent = pending.argsSummary || "";
+      banner.classList.add("open");
+    }
+
+    async function resolvePendingApproval(approved) {
+      if (!pendingApprovalId) return;
+      await fetch("/api/computer-use", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "resolve_approval", approvalId: pendingApprovalId, approved })
+      });
+      await pollComputerUse();
+    }
+
+    async function emergencyStop() {
+      if (currentAbort) {
+        currentAbort.abort();
+        currentAbort = null;
+      }
+      await fetch("/api/computer-use", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "emergency_stop" })
+      });
+      document.getElementById("statusLine").textContent = "Emergency STOP triggered — active loops and processes halted.";
+      await pollComputerUse();
+    }
+
     function escapeHtml(str) {
-      return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     }
 
     function renderAssistantText(el, text) {
@@ -315,17 +452,35 @@
       const roleEl = document.createElement("div");
       roleEl.className = "role";
       roleEl.textContent = role === "user" ? "you" : document.getElementById("modelSelect").value;
+      const timelineEl = document.createElement("div");
+      timelineEl.className = "tool-timeline";
       const bodyEl = document.createElement("div");
       bodyEl.className = "body";
       bodyEl.textContent = text;
       const linkBar = document.createElement("div");
       linkBar.className = "link-bar";
       el.appendChild(roleEl);
+      if (role === "assistant") el.appendChild(timelineEl);
       el.appendChild(bodyEl);
       if (role === "assistant") el.appendChild(linkBar);
       box.appendChild(el);
       box.scrollTop = box.scrollHeight;
-      return bodyEl;
+      return { bodyEl, timelineEl };
+    }
+
+    function addToolTimelinePill(timelineEl, evt) {
+      if (!timelineEl) return;
+      const pill = document.createElement("div");
+      if (evt.type === "tool_progress") {
+        pill.className = "tool-pill";
+        pill.textContent = evt.status === "reasoning"
+          ? `Step ${evt.step}: ${evt.summary || evt.tool}`
+          : `⚙ Running ${evt.tool} (step ${evt.step})...`;
+      } else if (evt.type === "tool_result") {
+        pill.className = "tool-pill " + (evt.is_error ? "err" : "done");
+        pill.textContent = `${evt.is_error ? "✗" : "✓"} ${evt.tool}: ${evt.summary || ""}`;
+      }
+      timelineEl.appendChild(pill);
     }
 
     async function sendMessage() {
@@ -336,8 +491,9 @@
       input.value = "";
       history.push({ role: "user", content: text });
       appendMsg("user", text);
-      const assistantBody = appendMsg("assistant", "...");
+      const { bodyEl: assistantBody, timelineEl } = appendMsg("assistant", "...");
       streaming = true;
+      currentAbort = new AbortController();
       document.getElementById("sendBtn").disabled = true;
 
       let acc = "";
@@ -345,6 +501,7 @@
         const res = await fetch("/v1/messages", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: currentAbort.signal,
           body: JSON.stringify({
             model: document.getElementById("modelSelect").value,
             max_tokens: 4096,
@@ -381,6 +538,8 @@
               if (evt.type === "content_block_delta" && evt.delta && evt.delta.text) {
                 acc += evt.delta.text;
                 renderAssistantText(assistantBody, acc);
+              } else if (evt.type === "tool_progress" || evt.type === "tool_result") {
+                addToolTimelinePill(timelineEl, evt);
               } else if (evt.type === "error" && evt.error) {
                 acc += "\n[Error] " + (evt.error.message || JSON.stringify(evt.error));
                 renderAssistantText(assistantBody, acc);
@@ -390,10 +549,16 @@
         }
         if (acc) history.push({ role: "assistant", content: acc });
       } catch (e) {
-        assistantBody.textContent = "Network error: " + e.message;
+        if (e.name === "AbortError") {
+          assistantBody.textContent = (acc ? acc + "\n\n" : "") + "[Stopped by user]";
+        } else {
+          assistantBody.textContent = "Network error: " + e.message;
+        }
       } finally {
         streaming = false;
+        currentAbort = null;
         document.getElementById("sendBtn").disabled = false;
+        pollComputerUse();
       }
     }
 
@@ -443,24 +608,22 @@
       await loadModels();
     }
 
-    function closeKeys() {
-      document.getElementById("keysModal").classList.remove("open");
-    }
+    function closeKeys() { document.getElementById("keysModal").classList.remove("open"); }
 
-    async function openAgentHub() {
+    async function openAgentHub(tab = "computer_use") {
+      currentAgentTab = tab;
       document.getElementById("agentModal").classList.add("open");
-      const res = await fetch("/api/agent");
-      cachedAgentState = await res.json();
-      renderAgentTab();
+      const [agentRes, cuRes] = await Promise.all([fetch("/api/agent"), fetch("/api/computer-use")]);
+      cachedAgentState = await agentRes.json();
+      cachedCuState = await cuRes.json();
+      switchAgentTab(tab);
     }
 
-    function closeAgentHub() {
-      document.getElementById("agentModal").classList.remove("open");
-    }
+    function closeAgentHub() { document.getElementById("agentModal").classList.remove("open"); }
 
     function switchAgentTab(tab) {
       currentAgentTab = tab;
-      ["sites", "skills", "mcp"].forEach(t => {
+      ["computer_use", "sites", "skills", "mcp"].forEach(t => {
         document.getElementById("tabBtn_" + t).className = (t === tab) ? "active" : "";
       });
       renderAgentTab();
@@ -473,23 +636,97 @@
         body: JSON.stringify(payload)
       });
       cachedAgentState = await res.json();
+      await pollComputerUse();
       renderAgentTab();
       return cachedAgentState;
+    }
+
+    async function runAutonomousGoal() {
+      const el = document.getElementById("cuGoalInput");
+      const goal = el ? el.value.trim() : "";
+      if (!goal) return;
+      el.value = "";
+      await fetch("/api/computer-use", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "run_task",
+          goal,
+          model: document.getElementById("modelSelect").value
+        })
+      });
+      await pollComputerUse();
+      renderAgentTab();
     }
 
     function renderAgentTab() {
       const body = document.getElementById("agentTabBody");
       const st = cachedAgentState;
+      const cu = cachedCuState;
       if (!st) return;
       body.innerHTML = "";
 
-      if (currentAgentTab === "sites") {
+      if (currentAgentTab === "computer_use") {
+        const topRow = document.createElement("div");
+        topRow.className = "provider-row";
+        topRow.innerHTML = `
+          <div class="provider-head">
+            <strong>Autonomous Mobile Computer Use Engine (${cu?.toolsCount || 27} Tools)</strong>
+            <button class="danger" onclick="emergencyStop()">STOP ALL</button>
+          </div>
+          <label class="check"><input type="checkbox" ${st.allowComputerUse ? "checked" : ""} onchange="postAgent({allowComputerUse:this.checked})"> Enable Accessibility UI, Screen Vision, SAF &amp; Shell Tools</label>
+          <label class="check"><input type="checkbox" ${st.requireApprovalForConsequential ? "checked" : ""} onchange="postAgent({requireApprovalForConsequential:this.checked})"> Require Approval Before Consequential Actions</label>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
+            <span class="badge ${cu?.accessibilityBound ? "ok" : "warn"}">${cu?.accessibilityBound ? "Accessibility Bound" : "Enable Accessibility in Android App"}</span>
+            <span class="badge ${cu?.screenCaptureActive ? "ok" : "warn"}">${cu?.screenCaptureActive ? "MediaProjection Active" : "Grant Screen Vision in Android App"}</span>
+            <span class="badge ok">SAF Folders: ${(cu?.grantedSafFolders || []).length}</span>
+          </div>
+        `;
+        body.appendChild(topRow);
+
+        const runner = document.createElement("div");
+        runner.className = "provider-row";
+        runner.innerHTML = `
+          <strong>Run Autonomous Background Task</strong>
+          <div style="display:flex;gap:6px;">
+            <input id="cuGoalInput" placeholder="e.g. Open Chrome and search Android docs" style="flex:1;" />
+            <button class="primary" onclick="runAutonomousGoal()">Run Goal</button>
+          </div>
+          ${cu?.isTaskRunning ? `<div style="font-size:11px;color:var(--green);">Active: ${escapeHtml(cu.activeTaskCurrentAction || "")} · ${escapeHtml(cu.activeTaskReasoning || "")}</div>` : ""}
+        `;
+        body.appendChild(runner);
+
+        if (cu?.lastCapturePreviewUrl) {
+          const cap = document.createElement("div");
+          cap.className = "provider-row";
+          cap.innerHTML = `
+            <strong>Latest Device Screen Capture (${cu.lastCaptureWidth}x${cu.lastCaptureHeight})</strong>
+            <img class="screen-preview" src="${cu.lastCapturePreviewUrl}" alt="Screen Capture Preview" />
+          `;
+          body.appendChild(cap);
+        }
+
+        const tasks = cu?.recentTasks || [];
+        if (tasks.length > 0) {
+          const tCard = document.createElement("div");
+          tCard.className = "provider-row";
+          tCard.innerHTML = `<strong>Recent Autonomous Tasks (${tasks.length})</strong>` +
+            tasks.slice(0, 6).map(t => `
+              <div style="font-size:11px;border-top:1px solid var(--border);padding-top:6px;">
+                <span class="badge ${t.status === "COMPLETED" ? "ok" : (t.status === "STOPPED" ? "warn" : "err")}">${t.status}</span>
+                <strong>${escapeHtml(t.goal)}</strong>
+                <div style="color:var(--muted);">Step ${t.currentStep}/${t.maxSteps} · ${escapeHtml(t.lastAction || "")}</div>
+              </div>
+            `).join("");
+          body.appendChild(tCard);
+        }
+      } else if (currentAgentTab === "sites") {
         const toggles = document.createElement("div");
         toggles.className = "provider-row";
         toggles.innerHTML = `
           <label class="check"><input type="checkbox" ${st.agentModeEnabled ? "checked" : ""} onchange="postAgent({agentModeEnabled:this.checked})"> General-Purpose Agent Loop Active</label>
           <label class="check"><input type="checkbox" ${st.allowPhoneTools ? "checked" : ""} onchange="postAgent({allowPhoneTools:this.checked})"> Enable Mobile Phone Tools (Battery, Clipboard, Open URL)</label>
-          <label class="check"><input type="checkbox" ${st.allowWebTools ? "checked" : ""} onchange="postAgent({allowWebTools:this.checked})"> Enable Live Web Search & GitHub Reader</label>
+          <label class="check"><input type="checkbox" ${st.allowWebTools ? "checked" : ""} onchange="postAgent({allowWebTools:this.checked})"> Enable Live Web Search &amp; GitHub Reader</label>
         `;
         body.appendChild(toggles);
 
@@ -505,7 +742,7 @@
             row.className = "provider-row";
             row.innerHTML = `
               <div class="provider-head">
-                <strong>${f.path} (${f.sizeBytes} B)</strong>
+                <strong>${escapeHtml(f.path)} (${f.sizeBytes} B)</strong>
                 <div style="display:flex;gap:6px;">
                   <a class="link-pill" href="${f.previewUrl}" target="_blank">Open ↗</a>
                   <button onclick="postAgent({action:'delete_file',path:'${f.path}'})">Del</button>
@@ -532,10 +769,10 @@
           row.className = "provider-row";
           row.innerHTML = `
             <div class="provider-head">
-              <div><strong>${s.name}</strong> <span style="font-size:10px;color:var(--peach);">${s.source}</span></div>
+              <div><strong>${escapeHtml(s.name)}</strong> <span style="font-size:10px;color:var(--peach);">${escapeHtml(s.source)}</span></div>
               <input type="checkbox" ${s.isEnabled ? "checked" : ""} onchange="postAgent({action:'toggle_skill',skillId:'${s.id}',isEnabled:this.checked})" />
             </div>
-            <div style="font-size:11px;color:var(--muted);">${s.description}</div>
+            <div style="font-size:11px;color:var(--muted);">${escapeHtml(s.description)}</div>
           `;
           body.appendChild(row);
         });
@@ -557,13 +794,13 @@
           row.className = "provider-row";
           row.innerHTML = `
             <div class="provider-head">
-              <div><strong>${m.name}</strong> <span class="badge ${m.isEnabled ? "ok" : "warn"}">${m.lastStatus}</span></div>
+              <div><strong>${escapeHtml(m.name)}</strong> <span class="badge ${m.isEnabled ? "ok" : "warn"}">${escapeHtml(m.lastStatus)}</span></div>
               <div style="display:flex;gap:6px;align-items:center;">
                 ${!m.isBuiltIn ? `<button onclick="postAgent({action:'test_mcp',mcpId:'${m.id}'}).then(r => { if(r.message) alert(r.message); })">Test</button>` : ""}
                 <input type="checkbox" ${m.isEnabled ? "checked" : ""} onchange="postAgent({action:'toggle_mcp',mcpId:'${m.id}',isEnabled:this.checked})" />
               </div>
             </div>
-            <div style="font-size:11px;color:var(--muted);">${m.url} · Tools: ${(m.discoveredTools || []).join(", ")}</div>
+            <div style="font-size:11px;color:var(--muted);">${escapeHtml(m.url)} · Tools: ${(m.discoveredTools || []).slice(0, 8).join(", ")}</div>
           `;
           body.appendChild(row);
         });
@@ -578,6 +815,8 @@
     });
 
     loadModels();
+    pollComputerUse();
+    setInterval(pollComputerUse, 2500);
   </script>
 </body>
 </html>

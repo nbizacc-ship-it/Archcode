@@ -1,6 +1,7 @@
 package com.example.data.network
 
 import android.content.Context
+import com.example.BuildConfig
 import com.example.data.local.AppDatabase
 import com.example.data.local.DefaultRepoSeed
 import com.example.data.local.ProviderConfigEntity
@@ -25,19 +26,33 @@ class RepoProviderSyncService(context: Context) {
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
+    private fun applyBuildConfigSecrets(provider: ProviderConfigEntity): ProviderConfigEntity {
+        val secretKey = when (provider.id) {
+            "nvidia_nim" -> BuildConfig.NVIDIA_NIM_API_KEY.trim()
+            "google_aistudio" -> BuildConfig.GOOGLE_AISTUDIO_API_KEY.trim()
+            else -> ""
+        }
+        return if (provider.apiKey.isBlank() && secretKey.isNotBlank() && !secretKey.startsWith("MY_")) {
+            provider.copy(apiKey = secretKey, isEnabled = true)
+        } else {
+            provider
+        }
+    }
+
     suspend fun ensureSeeded() {
         val count = db.providerConfigDao().count()
         if (count == 0) {
-            db.providerConfigDao().upsertAll(DefaultRepoSeed.defaultProviders())
+            db.providerConfigDao().upsertAll(DefaultRepoSeed.defaultProviders().map(::applyBuildConfigSecrets))
         } else {
-            if (db.providerConfigDao().getById("sandbox_gemini") == null) {
-                DefaultRepoSeed.defaultProviders().firstOrNull { it.id == "sandbox_gemini" }?.let {
-                    db.providerConfigDao().upsert(it)
-                }
-            }
-            if (db.providerConfigDao().getById("pollinations") == null) {
-                DefaultRepoSeed.defaultProviders().firstOrNull { it.id == "pollinations" }?.let {
-                    db.providerConfigDao().upsert(it)
+            DefaultRepoSeed.defaultProviders().forEach { seed ->
+                val existing = db.providerConfigDao().getById(seed.id)
+                if (existing == null) {
+                    db.providerConfigDao().upsert(applyBuildConfigSecrets(seed))
+                } else {
+                    val updated = applyBuildConfigSecrets(existing)
+                    if (updated.apiKey != existing.apiKey) {
+                        db.providerConfigDao().upsert(updated)
+                    }
                 }
             }
         }
@@ -51,7 +66,7 @@ class RepoProviderSyncService(context: Context) {
         val existingMap = db.providerConfigDao().getAllOnce().associateBy { it.id }
         val baseProviders = DefaultRepoSeed.defaultProviders().map { seed ->
             val saved = existingMap[seed.id]
-            if (saved != null) {
+            val merged = if (saved != null) {
                 seed.copy(
                     apiKey = saved.apiKey,
                     isEnabled = saved.isEnabled,
@@ -61,6 +76,7 @@ class RepoProviderSyncService(context: Context) {
             } else {
                 seed
             }
+            applyBuildConfigSecrets(merged)
         }.toMutableList()
 
         var githubSynced = false
