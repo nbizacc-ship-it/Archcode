@@ -12,8 +12,10 @@ import com.example.agent.McpServerConfig
 import com.example.computeruse.ComputerUseEngine
 import com.example.computeruse.ComputerUseLoopCallbacks
 import com.example.computeruse.ComputerUseToolRegistry
+import com.example.computeruse.RegisteredToolSpec
 import com.example.computeruse.SafetyPolicyManager
 import com.example.computeruse.ScreenCaptureManager
+import com.example.computeruse.ToolParamSpec
 import com.example.data.local.AppDatabase
 import com.example.data.local.ProviderConfigEntity
 import com.example.data.network.SandboxGeminiProvider
@@ -1209,6 +1211,7 @@ class LocalHttpProxyServer(
     ) {
         val systemText = extractSystemPrompt(reqJson)
         val turns = extractChatTurns(reqJson)
+        val incomingTools = extractToolSpecs(reqJson)
         val startTime = System.currentTimeMillis()
 
         if (stream) {
@@ -1257,9 +1260,10 @@ class LocalHttpProxyServer(
             var outTokens = 0
             var firstTokenRecorded = false
             var failOverToPollinations = false
+            val streamCalls = mutableListOf<AgentToolCall>()
 
-            sandboxGemini.streamChat(targetModel, systemText, turns).collect { evt ->
-                if (!firstTokenRecorded && evt is StreamChunkEvent.TextDelta) {
+            sandboxGemini.streamChat(targetModel, systemText, turns, toolSpecs = incomingTools).collect { evt ->
+                if (!firstTokenRecorded && (evt is StreamChunkEvent.TextDelta || evt is StreamChunkEvent.FunctionCalls)) {
                     firstTokenRecorded = true
                     ProxyRuntimeManager.recordLatency(System.currentTimeMillis() - startTime)
                 }
@@ -1285,6 +1289,72 @@ class LocalHttpProxyServer(
                                         JSONObject()
                                             .put("index", 0)
                                             .put("delta", JSONObject().put("content", evt.text))
+                                    )
+                                )
+                            }
+                            output.write("data: $chunk\n\n".toByteArray(StandardCharsets.UTF_8))
+                            output.flush()
+                        }
+                    }
+                    is StreamChunkEvent.FunctionCalls -> {
+                        streamCalls.addAll(evt.calls)
+                        ensureSseStarted()
+                        if (isAnthropicFormat) {
+                            evt.calls.forEachIndexed { idx, fc ->
+                                val blockIdx = idx + 1
+                                sendAnthropicEvent(
+                                    "content_block_start",
+                                    JSONObject()
+                                        .put("type", "content_block_start")
+                                        .put("index", blockIdx)
+                                        .put(
+                                            "content_block",
+                                            JSONObject()
+                                                .put("type", "tool_use")
+                                                .put("id", fc.callId.ifBlank { "toolu_${UUID.randomUUID().toString().take(8)}" })
+                                                .put("name", fc.name)
+                                                .put("input", JSONObject())
+                                        )
+                                )
+                                sendAnthropicEvent(
+                                    "content_block_delta",
+                                    JSONObject()
+                                        .put("type", "content_block_delta")
+                                        .put("index", blockIdx)
+                                        .put("delta", JSONObject().put("type", "input_json_delta").put("partial_json", fc.argsJson))
+                                )
+                                sendAnthropicEvent(
+                                    "content_block_stop",
+                                    JSONObject().put("type", "content_block_stop").put("index", blockIdx)
+                                )
+                            }
+                        } else {
+                            val tcArr = JSONArray().apply {
+                                evt.calls.forEachIndexed { idx, fc ->
+                                    put(
+                                        JSONObject()
+                                            .put("index", idx)
+                                            .put("id", fc.callId.ifBlank { "call_$idx" })
+                                            .put("type", "function")
+                                            .put(
+                                                "function",
+                                                JSONObject()
+                                                    .put("name", fc.name)
+                                                    .put("arguments", fc.argsJson)
+                                            )
+                                    )
+                                }
+                            }
+                            val chunk = JSONObject().apply {
+                                put("id", msgId)
+                                put("object", "chat.completion.chunk")
+                                put("model", targetModel)
+                                put(
+                                    "choices",
+                                    JSONArray().put(
+                                        JSONObject()
+                                            .put("index", 0)
+                                            .put("delta", JSONObject().put("tool_calls", tcArr))
                                     )
                                 )
                             }
@@ -1334,7 +1404,7 @@ class LocalHttpProxyServer(
                     "message_delta",
                     JSONObject()
                         .put("type", "message_delta")
-                        .put("delta", JSONObject().put("stop_reason", "end_turn"))
+                        .put("delta", JSONObject().put("stop_reason", if (streamCalls.isNotEmpty()) "tool_use" else "end_turn"))
                         .put("usage", JSONObject().put("input_tokens", inTokens).put("output_tokens", outTokens))
                 )
                 sendAnthropicEvent("message_stop", JSONObject().put("type", "message_stop"))
@@ -1345,12 +1415,14 @@ class LocalHttpProxyServer(
             ProxyRuntimeManager.appendLog("POST", path, "AI/$targetModel · ${System.currentTimeMillis() - startTime}ms")
         } else {
             val sb = StringBuilder()
+            val nonStreamCalls = mutableListOf<AgentToolCall>()
             var inTokens = 0
             var outTokens = 0
             var errMsg: String? = null
-            sandboxGemini.streamChat(targetModel, systemText, turns).collect { evt ->
+            sandboxGemini.streamChat(targetModel, systemText, turns, toolSpecs = incomingTools).collect { evt ->
                 when (evt) {
                     is StreamChunkEvent.TextDelta -> sb.append(evt.text)
+                    is StreamChunkEvent.FunctionCalls -> nonStreamCalls.addAll(evt.calls)
                     is StreamChunkEvent.Completed -> {
                         inTokens = evt.inputTokens
                         outTokens = evt.outputTokens
@@ -1359,13 +1431,13 @@ class LocalHttpProxyServer(
                     is StreamChunkEvent.ThinkingDelta -> Unit
                 }
             }
-            if (errMsg != null && sb.isEmpty() && zeroKeyFallback != null) {
+            if (errMsg != null && sb.isEmpty() && nonStreamCalls.isEmpty() && zeroKeyFallback != null) {
                 ProxyRuntimeManager.appendLog("POST", path, "Gemini restricted -> auto failover to Pollinations Zero-Key")
                 forwardToOpenAiProvider(reqJson, isAnthropicFormat, false, zeroKeyFallback, zeroKeyFallback.defaultModelId, output, path)
                 return
             }
             ProxyRuntimeManager.recordLatency(System.currentTimeMillis() - startTime)
-            if (errMsg != null && sb.isEmpty()) {
+            if (errMsg != null && sb.isEmpty() && nonStreamCalls.isEmpty()) {
                 ProxyRuntimeManager.appendLog("POST", path, "AI/$targetModel: $errMsg", isError = true)
                 writeJson(
                     output,
@@ -1375,17 +1447,55 @@ class LocalHttpProxyServer(
             } else {
                 ProxyRuntimeManager.appendLog("POST", path, "AI/$targetModel · ${System.currentTimeMillis() - startTime}ms")
                 if (isAnthropicFormat) {
+                    val contentArr = JSONArray().apply {
+                        if (sb.isNotEmpty()) {
+                            put(JSONObject().put("type", "text").put("text", sb.toString()))
+                        }
+                        nonStreamCalls.forEach { fc ->
+                            put(
+                                JSONObject()
+                                    .put("type", "tool_use")
+                                    .put("id", fc.callId.ifBlank { "toolu_${UUID.randomUUID().toString().take(8)}" })
+                                    .put("name", fc.name)
+                                    .put("input", runCatching { JSONObject(fc.argsJson) }.getOrDefault(JSONObject()))
+                            )
+                        }
+                        if (length() == 0) {
+                            put(JSONObject().put("type", "text").put("text", ""))
+                        }
+                    }
                     val resp = JSONObject().apply {
                         put("id", "msg_${UUID.randomUUID().toString().take(12)}")
                         put("type", "message")
                         put("role", "assistant")
                         put("model", targetModel)
-                        put("content", JSONArray().put(JSONObject().put("type", "text").put("text", sb.toString())))
-                        put("stop_reason", "end_turn")
+                        put("content", contentArr)
+                        put("stop_reason", if (nonStreamCalls.isNotEmpty()) "tool_use" else "end_turn")
                         put("usage", JSONObject().put("input_tokens", inTokens).put("output_tokens", outTokens))
                     }
                     writeJson(output, 200, resp.toString())
                 } else {
+                    val msgJson = JSONObject()
+                        .put("role", "assistant")
+                        .put("content", sb.toString())
+                    if (nonStreamCalls.isNotEmpty()) {
+                        val tcArr = JSONArray().apply {
+                            nonStreamCalls.forEachIndexed { idx, fc ->
+                                put(
+                                    JSONObject()
+                                        .put("id", fc.callId.ifBlank { "call_$idx" })
+                                        .put("type", "function")
+                                        .put(
+                                            "function",
+                                            JSONObject()
+                                                .put("name", fc.name)
+                                                .put("arguments", fc.argsJson)
+                                        )
+                                )
+                            }
+                        }
+                        msgJson.put("tool_calls", tcArr)
+                    }
                     val resp = JSONObject().apply {
                         put("id", "chatcmpl_${UUID.randomUUID().toString().take(12)}")
                         put("object", "chat.completion")
@@ -1395,13 +1505,62 @@ class LocalHttpProxyServer(
                             JSONArray().put(
                                 JSONObject()
                                     .put("index", 0)
-                                    .put("message", JSONObject().put("role", "assistant").put("content", sb.toString()))
-                                    .put("finish_reason", "stop")
+                                    .put("message", msgJson)
+                                    .put("finish_reason", if (nonStreamCalls.isNotEmpty()) "tool_calls" else "stop")
                             )
                         )
                     }
                     writeJson(output, 200, resp.toString())
                 }
+            }
+        }
+    }
+
+    private fun extractToolSpecs(reqJson: JSONObject): List<RegisteredToolSpec> {
+        val arr = reqJson.optJSONArray("tools") ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val fn = obj.optJSONObject("function")
+                val name = fn?.optString("name").orEmpty().ifBlank { obj.optString("name") }.trim()
+                if (name.isBlank()) continue
+                val desc = fn?.optString("description").orEmpty().ifBlank { obj.optString("description") }
+                val schema = fn?.optJSONObject("parameters") ?: obj.optJSONObject("input_schema") ?: obj.optJSONObject("parameters")
+                val props = schema?.optJSONObject("properties")
+                val reqSet = buildSet {
+                    val reqArr = schema?.optJSONArray("required")
+                    if (reqArr != null) {
+                        for (r in 0 until reqArr.length()) {
+                            add(reqArr.optString(r))
+                        }
+                    }
+                }
+                val params = buildList {
+                    if (props != null) {
+                        val keys = props.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val pObj = props.optJSONObject(k)
+                            add(
+                                ToolParamSpec(
+                                    name = k,
+                                    type = pObj?.optString("type", "string").orEmpty().ifBlank { "string" },
+                                    description = pObj?.optString("description", k).orEmpty(),
+                                    required = k in reqSet
+                                )
+                            )
+                        }
+                    }
+                }
+                add(
+                    RegisteredToolSpec(
+                        canonicalName = name,
+                        wireName = name,
+                        category = "Proxy",
+                        description = desc.ifBlank { name },
+                        params = params
+                    )
+                )
             }
         }
     }

@@ -9,7 +9,11 @@ import com.example.computeruse.ToolRiskLevel
 import com.example.data.local.DefaultRepoSeed
 import com.example.data.preferences.RiceConfig
 import com.example.data.preferences.RiceWidgetId
+import com.example.data.network.SandboxGeminiProvider
+import com.example.data.network.SimpleChatTurn
+import com.google.firebase.ai.type.FinishReason
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -107,5 +111,35 @@ class ExampleUnitTest {
         assertNotNull(TerminalExecutionEngine.checkSafetyBlocklist("su -c id"))
         assertNotNull(TerminalExecutionEngine.checkSafetyBlocklist("dd if=/dev/zero of=/dev/sda"))
         assertNull(TerminalExecutionEngine.checkSafetyBlocklist("ls -la && pwd"))
+    }
+
+    @Test
+    fun sandboxGeminiBuildsValidToolDeclarationsAndRecoversFromMalformedFunctionCall() {
+        val tool = SandboxGeminiProvider.buildFirebaseTool(ComputerUseToolRegistry.allTools)
+        assertNotNull(tool)
+
+        assertTrue(SandboxGeminiProvider.isMalformedOrRecoverableReason(FinishReason.MALFORMED_FUNCTION_CALL))
+        assertTrue(SandboxGeminiProvider.isMalformedOrRecoverableReason(FinishReason.UNEXPECTED_TOOL_CALL))
+        assertFalse(SandboxGeminiProvider.isMalformedOrRecoverableReason(FinishReason.STOP))
+        assertTrue(
+            SandboxGeminiProvider.isMalformedOrRecoverableStop(
+                IllegalStateException("Content generation stopped. Reason: MALFORMED_FUNCTION_CALL")
+            )
+        )
+        assertFalse(SandboxGeminiProvider.isMalformedOrRecoverableStop(IllegalStateException("other error")))
+
+        val turns = listOf(
+            SimpleChatTurn("assistant", "Ready."),
+            SimpleChatTurn("user", "Check battery"),
+            SimpleChatTurn("user", "Also check storage"),
+            SimpleChatTurn("assistant", "<tool_call>{\"name\":\"device_get_info\",\"args\":{}}</tool_call>"),
+            SimpleChatTurn("user", "<tool_result name=\"device.get_info\">{\"battery\":88}</tool_result>")
+        )
+        val (history, lastPrompt) = SandboxGeminiProvider.normalizeTurnsForGemini(turns, stripXmlToolSyntax = true)
+        assertEquals("user", history.first().role)
+        assertEquals("model", history.last().role)
+        assertTrue(history.zipWithNext().all { (a, b) -> a.role != b.role })
+        assertTrue(lastPrompt.contains("Observed result for device.get_info"))
+        assertFalse(lastPrompt.contains("<tool_result"))
     }
 }

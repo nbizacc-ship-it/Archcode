@@ -117,6 +117,7 @@ fun ArchCodeApp(vm: MainViewModel = viewModel()) {
     val screenCaptureState by vm.screenCaptureState.collectAsStateWithLifecycle()
     val recentTasks by vm.recentTasks.collectAsStateWithLifecycle()
     val persistedToolLogs by vm.persistedToolLogs.collectAsStateWithLifecycle()
+    val openCodeState by vm.openCodeState.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -154,6 +155,7 @@ fun ArchCodeApp(vm: MainViewModel = viewModel()) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 vm.refreshComputerUseDashboard()
+                vm.refreshTermuxCheck()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -390,6 +392,26 @@ fun ArchCodeApp(vm: MainViewModel = viewModel()) {
                                     onStopProcess = vm::stopTerminalProcess,
                                     onDeleteTask = vm::deleteAgentTask,
                                     onRefreshDashboard = vm::refreshComputerUseDashboard,
+                                    openCodeState = openCodeState,
+                                    openCodeRemoteUrl = riceConfig.openCodeRemoteUrl,
+                                    openCodeNativeCommand = vm.openCodeNativeSetupCommand(),
+                                    openCodeProotCommand = vm.openCodeProotSetupCommand(),
+                                    onSelectRuntimeMode = vm::selectRuntimeMode,
+                                    onUpdateOpenCodeRemoteUrl = vm::updateOpenCodeRemoteUrl,
+                                    onUpdateOpenCodePassword = vm::updateOpenCodeServerPassword,
+                                    onRefreshTermuxCheck = vm::refreshTermuxCheck,
+                                    onLaunchTermuxOpenCode = { vm.launchTermuxOpenCode(::showToast) },
+                                    onProbeOpenCodeHealth = vm::probeOpenCodeHealth,
+                                    onCreateOpenCodeSession = vm::createOpenCodeSession,
+                                    onSendOpenCodeTestPrompt = vm::sendOpenCodeTestPrompt,
+                                    onInterruptOpenCodeSession = vm::interruptOpenCodeSession,
+                                    onDisconnectOpenCode = vm::disconnectOpenCode,
+                                    onRefreshOpenCodeMessages = vm::refreshOpenCodeMessages,
+                                    onRunOpenCodeDeviceTest = vm::runOpenCodeDeviceTest,
+                                    onRunAllOpenCodeDeviceTests = vm::runAllOpenCodeDeviceTests,
+                                    openCodeVerificationReport = vm.openCodeVerificationReport(),
+                                    onResolveOpenCodePermission = vm::resolveOpenCodePermission,
+                                    onToggleOpenCodeChecklist = vm::toggleOpenCodeChecklist,
                                     onNotify = ::showToast
                                 )
                             }

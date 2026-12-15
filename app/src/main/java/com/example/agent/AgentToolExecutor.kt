@@ -124,7 +124,8 @@ class AgentToolExecutor(
 
     fun buildAgentSystemPrompt(
         baseSystemPrompt: String,
-        config: AgentConfig
+        config: AgentConfig,
+        nativeToolsMode: Boolean = false
     ): String {
         val activeSpecs = activeToolSpecs(config)
         val toolLines = buildString {
@@ -166,9 +167,14 @@ class AgentToolExecutor(
             appendLine()
             appendLine("ACTIVE SKILLS:")
             appendLine(skillsBlock)
-            appendLine()
-            appendLine("AVAILABLE LIVE TOOLS:")
-            appendLine(toolLines.trimEnd())
+            if (!nativeToolsMode) {
+                appendLine()
+                appendLine("AVAILABLE LIVE TOOLS:")
+                appendLine(toolLines.trimEnd())
+            } else {
+                appendLine()
+                appendLine("TOOL INVOCATION MODE: Native function declarations are attached to this session. Invoke them via structured function calls with valid JSON arguments matching their parameter schemas.")
+            }
         }
     }
 

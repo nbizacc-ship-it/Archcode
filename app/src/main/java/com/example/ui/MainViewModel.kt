@@ -43,6 +43,10 @@ import com.example.data.network.StreamChunkEvent
 import com.example.data.preferences.RiceConfig
 import com.example.data.preferences.RicePreferencesRepository
 import com.example.data.preferences.RicePreset
+import com.example.opencode.OpenCodePermissionReply
+import com.example.opencode.OpenCodeRuntimeManager
+import com.example.opencode.OpenCodeRuntimeState
+import com.example.opencode.RuntimeMode
 import com.example.proxy.LocalHttpProxyServer
 import com.example.proxy.LocalProxyService
 import com.example.proxy.ProxyRuntimeManager
@@ -92,6 +96,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val githubRepo = GitHubRepository()
     private val agentRepo = AgentRepository(application)
     private val mcpClient = McpClientManager()
+    private val openCodeManager = OpenCodeRuntimeManager(application)
 
     val riceConfig: StateFlow<RiceConfig> = riceRepo.riceConfigFlow.stateIn(
         viewModelScope,
@@ -112,6 +117,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val safetyDashboard: StateFlow<SafetyDashboardState> = SafetyPolicyManager.state
     val screenCaptureState: StateFlow<ScreenCaptureState> = ScreenCaptureManager.state
+    val openCodeState: StateFlow<OpenCodeRuntimeState> = openCodeManager.state
 
     val recentTasks: StateFlow<List<AgentTaskEntity>> = db.taskDao().observeRecentTasks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -213,6 +219,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             agentRepo.configFlow.collect { cfg ->
                 SafetyPolicyManager.setConfirmationPolicy(cfg.requireApprovalForConsequential)
+            }
+        }
+        viewModelScope.launch {
+            riceRepo.riceConfigFlow.collect { cfg ->
+                openCodeManager.setRuntimeMode(RuntimeMode.fromId(cfg.runtimeModeId), cfg.openCodeRemoteUrl)
+            }
+        }
+        viewModelScope.launch {
+            db.providerConfigDao().observeAll().collect { list ->
+                openCodeManager.updateConfiguredProviders(list)
             }
         }
         refreshComputerUseDashboard()
@@ -480,6 +496,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 when (evt) {
                     is StreamChunkEvent.ThinkingDelta -> _streamingThinking.update { it + evt.text }
                     is StreamChunkEvent.TextDelta -> _streamingText.update { it + evt.text }
+                    is StreamChunkEvent.FunctionCalls -> Unit
                     is StreamChunkEvent.Completed -> {
                         finalTokensIn = evt.inputTokens
                         finalTokensOut = evt.outputTokens
@@ -835,6 +852,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             currentSafController().registerGrantedTreeUri(uri)
             refreshComputerUseDashboard()
+            openCodeManager.refreshTermuxDiagnostics()
         }
     }
 
@@ -842,6 +860,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             currentSafController().removeGrantedRoot(id)
             refreshComputerUseDashboard()
+            openCodeManager.refreshTermuxDiagnostics()
         }
     }
 
@@ -947,4 +966,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    // --- OpenCode V2 Runtime Bridge (Phase 1 Diagnostic & Non-Primary) ---
+
+    fun selectRuntimeMode(mode: RuntimeMode) {
+        updateRice { it.copy(runtimeModeId = mode.id) }
+        openCodeManager.setRuntimeMode(mode, riceConfig.value.openCodeRemoteUrl)
+    }
+
+    fun updateOpenCodeRemoteUrl(url: String) {
+        updateRice { it.copy(openCodeRemoteUrl = url.trim()) }
+        openCodeManager.setRemoteUrl(url)
+    }
+
+    fun updateOpenCodeServerPassword(password: String) {
+        openCodeManager.setServerPassword(password)
+    }
+
+    fun refreshTermuxCheck() {
+        openCodeManager.refreshTermuxDiagnostics()
+    }
+
+    fun openCodeNativeSetupCommand(): String = openCodeManager.buildNativeBionicSetupCommand()
+
+    fun openCodeProotSetupCommand(): String = openCodeManager.buildProotFallbackSetupCommand()
+
+    fun launchTermuxOpenCode(onNotify: (String) -> Unit = {}) {
+        openCodeManager.launchTermuxServe()
+            .onSuccess { onNotify(it) }
+            .onFailure { onNotify(it.message ?: "Failed to launch Termux OpenCode") }
+    }
+
+    fun probeOpenCodeHealth() {
+        openCodeManager.probeHealthOnce()
+    }
+
+    fun createOpenCodeSession() {
+        openCodeManager.createVerificationSession()
+    }
+
+    fun sendOpenCodeTestPrompt(prompt: String) {
+        openCodeManager.sendVerificationPrompt(prompt)
+    }
+
+    fun interruptOpenCodeSession() {
+        openCodeManager.interruptActiveSession()
+    }
+
+    fun disconnectOpenCode() {
+        openCodeManager.disconnect()
+    }
+
+    fun resolveOpenCodePermission(reply: OpenCodePermissionReply) {
+        openCodeManager.resolvePermission(reply)
+    }
+
+    fun toggleOpenCodeChecklist(itemId: String, verified: Boolean) {
+        openCodeManager.toggleChecklistVerified(itemId, verified)
+    }
+
+    fun refreshOpenCodeMessages() {
+        openCodeManager.refreshSessionMessages()
+    }
+
+    fun runOpenCodeDeviceTest(testId: String) {
+        openCodeManager.runSingleDeviceTest(testId)
+    }
+
+    fun runAllOpenCodeDeviceTests() {
+        openCodeManager.runAllDeviceVerificationTests()
+    }
+
+    fun openCodeVerificationReport(): String = openCodeManager.buildVerificationReportText()
 }

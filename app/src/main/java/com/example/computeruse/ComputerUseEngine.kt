@@ -99,7 +99,8 @@ class ComputerUseEngine(
     ): LoopOutcome {
         val activeSpecs = toolExecutor.activeToolSpecs(agentConfig)
         val openAiTools = ComputerUseToolRegistry.toOpenAiToolsArray(activeSpecs)
-        val augmentedSystem = toolExecutor.buildAgentSystemPrompt(baseSystemPrompt, agentConfig)
+        val augmentedSystemXml = toolExecutor.buildAgentSystemPrompt(baseSystemPrompt, agentConfig, nativeToolsMode = false)
+        val augmentedSystemNative = toolExecutor.buildAgentSystemPrompt(baseSystemPrompt, agentConfig, nativeToolsMode = true)
         val maxSteps = agentConfig.maxToolSteps.coerceIn(1, 16)
 
         val plainTurns = initialTurns.toMutableList()
@@ -147,9 +148,11 @@ class ComputerUseEngine(
                     primaryProvider = provider,
                     primaryModel = targetModel,
                     allProviders = allProviders,
-                    systemPrompt = augmentedSystem,
+                    xmlSystemPrompt = augmentedSystemXml,
+                    nativeSystemPrompt = augmentedSystemNative,
                     plainTurns = plainTurns,
                     openAiHistory = openAiHistory,
+                    activeSpecs = activeSpecs,
                     openAiTools = openAiTools,
                     maxTokens = maxTokens,
                     temperature = temperature,
@@ -333,9 +336,11 @@ class ComputerUseEngine(
         primaryProvider: ProviderConfigEntity,
         primaryModel: String,
         allProviders: List<ProviderConfigEntity>,
-        systemPrompt: String,
+        xmlSystemPrompt: String,
+        nativeSystemPrompt: String,
         plainTurns: List<SimpleChatTurn>,
         openAiHistory: List<OpenAiHistoryItem>,
+        activeSpecs: List<RegisteredToolSpec>,
         openAiTools: JSONArray,
         maxTokens: Int,
         temperature: Double,
@@ -348,15 +353,24 @@ class ComputerUseEngine(
         for ((candProvider, candModel) in candidates) {
             val res = if (candProvider.apiFormat == "FIREBASE_AI") {
                 if (!isFirebaseReady()) continue
-                callFirebaseNonStreaming(candModel, systemPrompt, plainTurns, attachedScreenshot, candProvider.shortTag)
+                callFirebaseNonStreaming(
+                    targetModel = candModel,
+                    systemPrompt = nativeSystemPrompt,
+                    turns = plainTurns,
+                    attachedImage = attachedScreenshot,
+                    toolSpecs = activeSpecs,
+                    shortTag = candProvider.shortTag
+                )
             } else {
-                callOpenAiWithTools(candProvider, candModel, systemPrompt, openAiHistory, openAiTools, maxTokens, temperature)
+                callOpenAiWithTools(candProvider, candModel, xmlSystemPrompt, openAiHistory, openAiTools, maxTokens, temperature)
             }
             if (res.httpStatus == 200) return res
             lastError = res
 
-            val retryable = res.httpStatus == 402 || res.httpStatus == 429 || res.httpStatus >= 500 ||
-                (candProvider.apiFormat == "FIREBASE_AI" && (res.errorMessage?.contains("App Check", true) == true || res.errorMessage?.contains("403") == true))
+            val retryable = candProvider.apiFormat == "FIREBASE_AI" ||
+                res.httpStatus == 402 ||
+                res.httpStatus == 429 ||
+                res.httpStatus >= 500
             if (!allowFailover || !retryable) {
                 return res
             }
@@ -393,15 +407,24 @@ class ComputerUseEngine(
         systemPrompt: String,
         turns: List<SimpleChatTurn>,
         attachedImage: Bitmap?,
+        toolSpecs: List<RegisteredToolSpec>,
         shortTag: String
     ): SingleTurnResult {
         val sb = StringBuilder()
+        val calls = mutableListOf<AgentToolCall>()
         var inTok = 0
         var outTok = 0
         var errMsg: String? = null
-        sandboxGemini.streamChat(targetModel, systemPrompt, turns, attachedImage = attachedImage).collect { evt ->
+        sandboxGemini.streamChat(
+            requestedModel = targetModel,
+            systemPrompt = systemPrompt,
+            turns = turns,
+            attachedImage = attachedImage,
+            toolSpecs = toolSpecs
+        ).collect { evt ->
             when (evt) {
                 is StreamChunkEvent.TextDelta -> sb.append(evt.text)
+                is StreamChunkEvent.FunctionCalls -> calls.addAll(evt.calls)
                 is StreamChunkEvent.Completed -> {
                     inTok = evt.inputTokens
                     outTok = evt.outputTokens
@@ -410,10 +433,17 @@ class ComputerUseEngine(
                 is StreamChunkEvent.ThinkingDelta -> Unit
             }
         }
-        return if (errMsg != null && sb.isEmpty()) {
+        return if (errMsg != null && sb.isEmpty() && calls.isEmpty()) {
             SingleTurnResult(502, null, errorMessage = errMsg, providerLabel = "$shortTag/$targetModel")
         } else {
-            SingleTurnResult(200, sb.toString(), inputTokens = inTok, outputTokens = outTok, providerLabel = "$shortTag/$targetModel")
+            SingleTurnResult(
+                httpStatus = 200,
+                text = sb.toString(),
+                toolCalls = calls,
+                inputTokens = inTok,
+                outputTokens = outTok,
+                providerLabel = "$shortTag/$targetModel"
+            )
         }
     }
 

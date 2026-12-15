@@ -23,6 +23,7 @@ data class ProxyModelInfo(
 sealed class StreamChunkEvent {
     data class ThinkingDelta(val text: String) : StreamChunkEvent()
     data class TextDelta(val text: String) : StreamChunkEvent()
+    data class FunctionCalls(val calls: List<com.example.agent.AgentToolCall>) : StreamChunkEvent()
     data class Completed(val inputTokens: Int, val outputTokens: Int) : StreamChunkEvent()
     data class Error(val message: String) : StreamChunkEvent()
 }

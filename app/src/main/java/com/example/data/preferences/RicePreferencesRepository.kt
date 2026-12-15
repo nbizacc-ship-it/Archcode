@@ -47,6 +47,8 @@ class RicePreferencesRepository(private val context: Context) {
         val GITHUB_TOKEN = stringPreferencesKey("github_token")
         val ACTIVE_PROVIDER_ID = stringPreferencesKey("active_provider_id")
         val ACTIVE_MODEL_ID = stringPreferencesKey("active_model_id")
+        val RUNTIME_MODE_ID = stringPreferencesKey("runtime_mode_id")
+        val OPENCODE_REMOTE_URL = stringPreferencesKey("opencode_remote_url")
     }
 
     val riceConfigFlow: Flow<RiceConfig> = context.riceDataStore.data.map { prefs ->
@@ -81,7 +83,9 @@ class RicePreferencesRepository(private val context: Context) {
             externalServerUrl = prefs[Keys.EXTERNAL_SERVER_URL] ?: def.externalServerUrl,
             githubToken = prefs[Keys.GITHUB_TOKEN] ?: def.githubToken,
             activeProviderId = prefs[Keys.ACTIVE_PROVIDER_ID] ?: def.activeProviderId,
-            activeModelId = prefs[Keys.ACTIVE_MODEL_ID] ?: def.activeModelId
+            activeModelId = prefs[Keys.ACTIVE_MODEL_ID] ?: def.activeModelId,
+            runtimeModeId = prefs[Keys.RUNTIME_MODE_ID] ?: def.runtimeModeId,
+            openCodeRemoteUrl = prefs[Keys.OPENCODE_REMOTE_URL] ?: def.openCodeRemoteUrl
         )
     }
 
@@ -117,7 +121,9 @@ class RicePreferencesRepository(private val context: Context) {
                 externalServerUrl = prefs[Keys.EXTERNAL_SERVER_URL] ?: "http://127.0.0.1:8082",
                 githubToken = prefs[Keys.GITHUB_TOKEN] ?: "",
                 activeProviderId = prefs[Keys.ACTIVE_PROVIDER_ID] ?: "sandbox_gemini",
-                activeModelId = prefs[Keys.ACTIVE_MODEL_ID] ?: "gemini-4-hydrogen"
+                activeModelId = prefs[Keys.ACTIVE_MODEL_ID] ?: "gemini-4-hydrogen",
+                runtimeModeId = prefs[Keys.RUNTIME_MODE_ID] ?: "legacy_archcode",
+                openCodeRemoteUrl = prefs[Keys.OPENCODE_REMOTE_URL] ?: "http://127.0.0.1:4096"
             )
             val next = transform(current)
             prefs[Keys.PRESET_ID] = next.presetId
@@ -150,6 +156,8 @@ class RicePreferencesRepository(private val context: Context) {
             prefs[Keys.GITHUB_TOKEN] = next.githubToken
             prefs[Keys.ACTIVE_PROVIDER_ID] = next.activeProviderId
             prefs[Keys.ACTIVE_MODEL_ID] = next.activeModelId
+            prefs[Keys.RUNTIME_MODE_ID] = next.runtimeModeId
+            prefs[Keys.OPENCODE_REMOTE_URL] = next.openCodeRemoteUrl
         }
     }
 

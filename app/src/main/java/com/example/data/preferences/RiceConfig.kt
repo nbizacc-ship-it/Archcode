@@ -247,7 +247,9 @@ data class RiceConfig(
     val externalServerUrl: String = "http://127.0.0.1:8082",
     val githubToken: String = "",
     val activeProviderId: String = "sandbox_gemini",
-    val activeModelId: String = "gemini-4-hydrogen"
+    val activeModelId: String = "gemini-4-hydrogen",
+    val runtimeModeId: String = "legacy_archcode",
+    val openCodeRemoteUrl: String = "http://127.0.0.1:4096"
 ) {
     fun toDotfilesJson(): String {
         val payload = RiceDotfilesPayload(

@@ -69,6 +69,9 @@ import com.example.computeruse.SafetyDashboardState
 import com.example.computeruse.ScreenCaptureState
 import com.example.data.local.AgentTaskEntity
 import com.example.data.local.ToolExecutionLogEntity
+import com.example.opencode.OpenCodePermissionReply
+import com.example.opencode.OpenCodeRuntimeState
+import com.example.opencode.RuntimeMode
 import com.example.ui.theme.LocalRiceTokens
 
 @Composable
@@ -107,6 +110,26 @@ fun AgentStudioScreen(
     onStopProcess: (String) -> Unit,
     onDeleteTask: (String) -> Unit,
     onRefreshDashboard: () -> Unit,
+    openCodeState: OpenCodeRuntimeState,
+    openCodeRemoteUrl: String,
+    openCodeNativeCommand: String,
+    openCodeProotCommand: String,
+    onSelectRuntimeMode: (RuntimeMode) -> Unit,
+    onUpdateOpenCodeRemoteUrl: (String) -> Unit,
+    onUpdateOpenCodePassword: (String) -> Unit,
+    onRefreshTermuxCheck: () -> Unit,
+    onLaunchTermuxOpenCode: () -> Unit,
+    onProbeOpenCodeHealth: () -> Unit,
+    onCreateOpenCodeSession: () -> Unit,
+    onSendOpenCodeTestPrompt: (String) -> Unit,
+    onInterruptOpenCodeSession: () -> Unit,
+    onDisconnectOpenCode: () -> Unit,
+    onRefreshOpenCodeMessages: () -> Unit,
+    onRunOpenCodeDeviceTest: (String) -> Unit,
+    onRunAllOpenCodeDeviceTests: () -> Unit,
+    openCodeVerificationReport: String,
+    onResolveOpenCodePermission: (OpenCodePermissionReply) -> Unit,
+    onToggleOpenCodeChecklist: (String, Boolean) -> Unit,
     onNotify: (String) -> Unit
 ) {
     val tokens = LocalRiceTokens.current
@@ -213,6 +236,7 @@ fun AgentStudioScreen(
             ) {
                 val tabs = listOf(
                     "Computer Use" to Icons.Default.TouchApp,
+                    "OpenCode V2" to Icons.Default.Terminal,
                     "Localhost Sites (${workspaceFiles.size})" to Icons.Default.Language,
                     "Skills & CLAUDE.md (${agentConfig.skills.count { it.isEnabled }})" to Icons.Default.Extension,
                     "MCP & Tools (${agentConfig.mcpServers.count { it.isEnabled }})" to Icons.Default.Hub
@@ -266,6 +290,35 @@ fun AgentStudioScreen(
         }
 
         if (selectedTab == 1) {
+            item {
+                OpenCodeBridgePanel(
+                    state = openCodeState,
+                    remoteUrlDraft = openCodeRemoteUrl,
+                    nativeSetupCommand = openCodeNativeCommand,
+                    prootSetupCommand = openCodeProotCommand,
+                    onSelectRuntimeMode = onSelectRuntimeMode,
+                    onUpdateRemoteUrl = onUpdateOpenCodeRemoteUrl,
+                    onUpdateServerPassword = onUpdateOpenCodePassword,
+                    onRefreshTermuxCheck = onRefreshTermuxCheck,
+                    onRequestSafFolder = onRequestSafFolder,
+                    onLaunchTermuxServer = onLaunchTermuxOpenCode,
+                    onProbeHealth = onProbeOpenCodeHealth,
+                    onCreateSession = onCreateOpenCodeSession,
+                    onSendTestPrompt = onSendOpenCodeTestPrompt,
+                    onInterruptSession = onInterruptOpenCodeSession,
+                    onDisconnect = onDisconnectOpenCode,
+                    onRefreshMessages = onRefreshOpenCodeMessages,
+                    onRunDeviceTest = onRunOpenCodeDeviceTest,
+                    onRunAllDeviceTests = onRunAllOpenCodeDeviceTests,
+                    verificationReportText = openCodeVerificationReport,
+                    onResolvePermission = onResolveOpenCodePermission,
+                    onToggleChecklist = onToggleOpenCodeChecklist,
+                    onNotify = onNotify
+                )
+            }
+        }
+
+        if (selectedTab == 2) {
             item {
                 Column(
                     modifier = Modifier
@@ -450,7 +503,7 @@ fun AgentStudioScreen(
             }
         }
 
-        if (selectedTab == 2) {
+        if (selectedTab == 3) {
             item {
                 Column(
                     modifier = Modifier
@@ -581,7 +634,7 @@ fun AgentStudioScreen(
             }
         }
 
-        if (selectedTab == 3) {
+        if (selectedTab == 4) {
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

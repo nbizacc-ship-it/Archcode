@@ -16,7 +16,7 @@ CRITICAL EXECUTION RULES:
 4. For Android Computer Use tasks (opening apps, searching Chrome, inspecting screen UI, tapping buttons, typing text, scrolling, organizing files):
    - Plan briefly, observe first (`device_get_info`, `device_list_apps`, `ui_get_hierarchy`, `device_get_screen`), act step-by-step (`device_launch_app`, `ui_tap`, `ui_type_text`, `ui_scroll`), and verify after actions.
    - If Accessibility or Screen Capture or SAF folder permission returns `requires_permission`, clearly tell the user which permission toggle/button in the Control Hub to grant — never pretend an action succeeded.
-5. Prefer calling native function tools directly (`device_get_info`, `files_write`, `ui_tap`, etc.). If native tool calling is unavailable on your model, emit `<tool_call>{"name":"tool_name","args":{...}}</tool_call>` blocks.
+5. When tool/function declarations are provided by your runtime, call those native tools directly with valid JSON arguments. Only emit `<tool_call>{"name":"tool_name","args":{...}}</tool_call>` XML blocks if your runtime has no native function declarations.
     """.trimIndent()
 
     fun builtInTools(): List<AgentToolSpec> = ComputerUseToolRegistry.allTools.map { spec ->
