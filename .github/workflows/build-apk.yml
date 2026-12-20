@@ -1,31 +1,150 @@
-name: Build Debug APK
+name: Build & Download APK
+
 on:
-  workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: 'Run unit tests before building APK'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
+    name: Build ArchCode Debug APK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && command -v sdkmanager >/dev/null 2>&1; then
+            yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          fi
+
       - name: Prepare debug keystore
         run: |
           if [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
           else
-            keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
           fi
-      - name: Build APK
+
+      - name: Configure optional API key secrets (.env)
+        env:
+          NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_NIM_API_KEY }}
+          GOOGLE_AISTUDIO_API_KEY: ${{ secrets.GOOGLE_AISTUDIO_API_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
         run: |
-          chmod +x gradlew
-          ./gradlew :app:assembleDebug
-      - name: Upload APK
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          lines = Path(".env.example").read_text().splitlines()
+          overrides = {
+              k: os.environ.get(k, "").strip()
+              for k in ("NVIDIA_NIM_API_KEY", "GOOGLE_AISTUDIO_API_KEY", "OPENCODE_API_KEY")
+              if os.environ.get(k, "").strip()
+          }
+          out = []
+          seen = set()
+          for line in lines:
+              matched = False
+              for k, v in overrides.items():
+                  if line.startswith(f"{k}="):
+                      out.append(f"{k}={v}")
+                      seen.add(k)
+                      matched = True
+                      break
+              if not matched:
+                  out.append(line)
+          for k, v in overrides.items():
+              if k not in seen:
+                  out.append(f"{k}={v}")
+          Path(".env").write_text("\n".join(out) + "\n")
+          PY
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
+      - name: Run unit tests (optional)
+        if: ${{ inputs.run_tests == true }}
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Verify APK and write build summary
+        id: apk_info
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: APK not found at $APK_PATH"
+            exit 1
+          fi
+          APK_SIZE=$(du -h "$APK_PATH" | cut -f1)
+          APK_SHA256=$(sha256sum "$APK_PATH" | cut -d' ' -f1)
+          OUT_APK="ArchCode-debug.apk"
+          cp "$APK_PATH" "$OUT_APK"
+          echo "apk_path=$OUT_APK" >> "$GITHUB_OUTPUT"
+          echo "apk_size=$APK_SIZE" >> "$GITHUB_OUTPUT"
+          echo "apk_sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
+          {
+            echo "## ArchCode Debug APK Built"
+            echo ""
+            echo "- **File:** \`$OUT_APK\` (also uploaded inside artifact **ArchCode-debug-apk**)"
+            echo "- **Size:** $APK_SIZE"
+            echo "- **SHA-256:** \`$APK_SHA256\`"
+            echo "- **Download:** Scroll down to **Artifacts** on this workflow run page and click **ArchCode-debug-apk**."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: ArchCode-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ArchCode-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release (on version tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ArchCode-debug.apk
+          generate_release_notes: true
+
+      - name: Clean up temporary secrets file
+        if: always()
+        run: rm -f .env
