@@ -14,6 +14,7 @@ import com.example.data.network.SimpleChatTurn
 import com.example.data.network.StreamChunkEvent
 import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -99,8 +100,12 @@ class ComputerUseEngine(
     ): LoopOutcome {
         val activeSpecs = toolExecutor.activeToolSpecs(agentConfig)
         val openAiTools = ComputerUseToolRegistry.toOpenAiToolsArray(activeSpecs)
+        val compactSpecs = activeSpecs.filter { it.canonicalName in GOOGLE_COMPACT_CORE_TOOLS }.ifEmpty { activeSpecs.take(12) }
+        val compactOpenAiTools = ComputerUseToolRegistry.toOpenAiToolsArray(compactSpecs)
         val augmentedSystemXml = toolExecutor.buildAgentSystemPrompt(baseSystemPrompt, agentConfig, nativeToolsMode = false)
         val augmentedSystemNative = toolExecutor.buildAgentSystemPrompt(baseSystemPrompt, agentConfig, nativeToolsMode = true)
+        val compactSystemNative = toolExecutor.buildAgentSystemPrompt(baseSystemPrompt, agentConfig, nativeToolsMode = true, compactMode = true)
+        val compactSystemXml = toolExecutor.buildAgentSystemPrompt(baseSystemPrompt, agentConfig, nativeToolsMode = false, compactMode = true)
         val maxSteps = agentConfig.maxToolSteps.coerceIn(1, 16)
 
         val plainTurns = initialTurns.toMutableList()
@@ -150,10 +155,13 @@ class ComputerUseEngine(
                     allProviders = allProviders,
                     xmlSystemPrompt = augmentedSystemXml,
                     nativeSystemPrompt = augmentedSystemNative,
+                    compactNativeSystemPrompt = compactSystemNative,
+                    compactXmlSystemPrompt = compactSystemXml,
                     plainTurns = plainTurns,
                     openAiHistory = openAiHistory,
                     activeSpecs = activeSpecs,
                     openAiTools = openAiTools,
+                    compactOpenAiTools = compactOpenAiTools,
                     maxTokens = maxTokens,
                     temperature = temperature,
                     attachedScreenshot = screenshotBmp,
@@ -338,10 +346,13 @@ class ComputerUseEngine(
         allProviders: List<ProviderConfigEntity>,
         xmlSystemPrompt: String,
         nativeSystemPrompt: String,
+        compactNativeSystemPrompt: String,
+        compactXmlSystemPrompt: String,
         plainTurns: List<SimpleChatTurn>,
         openAiHistory: List<OpenAiHistoryItem>,
         activeSpecs: List<RegisteredToolSpec>,
         openAiTools: JSONArray,
+        compactOpenAiTools: JSONArray,
         maxTokens: Int,
         temperature: Double,
         attachedScreenshot: Bitmap?,
@@ -362,15 +373,29 @@ class ComputerUseEngine(
                     shortTag = candProvider.shortTag
                 )
             } else {
-                callOpenAiWithTools(candProvider, candModel, xmlSystemPrompt, openAiHistory, openAiTools, maxTokens, temperature)
+                callOpenAiWithTools(
+                    provider = candProvider,
+                    targetModel = candModel,
+                    nativeSystemPrompt = nativeSystemPrompt,
+                    xmlSystemPrompt = xmlSystemPrompt,
+                    compactNativeSystemPrompt = compactNativeSystemPrompt,
+                    compactXmlSystemPrompt = compactXmlSystemPrompt,
+                    history = openAiHistory,
+                    openAiTools = openAiTools,
+                    compactOpenAiTools = compactOpenAiTools,
+                    maxTokens = maxTokens,
+                    temperature = temperature
+                )
             }
             if (res.httpStatus == 200) return res
             lastError = res
 
             val retryable = candProvider.apiFormat == "FIREBASE_AI" ||
                 res.httpStatus == 402 ||
+                res.httpStatus == 413 ||
                 res.httpStatus == 429 ||
-                res.httpStatus >= 500
+                res.httpStatus >= 500 ||
+                isPromptTooLongMessage(res.errorMessage.orEmpty())
             if (!allowFailover || !retryable) {
                 return res
             }
@@ -386,6 +411,15 @@ class ComputerUseEngine(
     ): List<Pair<ProviderConfigEntity, String>> {
         val list = mutableListOf<Pair<ProviderConfigEntity, String>>()
         list.add(primary to primaryModel)
+
+        // Add lighter Google AI Studio free-tier fallback models before switching providers
+        if (primary.id == "google_aistudio") {
+            listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite").forEach { liteModel ->
+                if (!liteModel.equals(primaryModel, ignoreCase = true)) {
+                    list.add(primary to liteModel)
+                }
+            }
+        }
 
         val firebaseReady = isFirebaseReady()
         allProviders.filter { it.isEnabled && it.id != primary.id }.forEach { other ->
@@ -450,9 +484,13 @@ class ComputerUseEngine(
     private suspend fun callOpenAiWithTools(
         provider: ProviderConfigEntity,
         targetModel: String,
-        systemPrompt: String,
+        nativeSystemPrompt: String,
+        xmlSystemPrompt: String,
+        compactNativeSystemPrompt: String,
+        compactXmlSystemPrompt: String,
         history: List<OpenAiHistoryItem>,
         openAiTools: JSONArray,
+        compactOpenAiTools: JSONArray,
         maxTokens: Int,
         temperature: Double
     ): SingleTurnResult = withContext(Dispatchers.IO) {
@@ -461,13 +499,52 @@ class ComputerUseEngine(
         } else {
             "${provider.baseUrl.trimEnd('/')}/chat/completions"
         }
+        val isGoogleAiStudio = provider.id == "google_aistudio" ||
+            provider.baseUrl.contains("generativelanguage.googleapis.com", ignoreCase = true)
 
-        fun buildPayload(includeTools: Boolean): JSONObject {
-            val msgs = JSONArray()
-            if (systemPrompt.isNotBlank()) {
-                msgs.put(JSONObject().put("role", "system").put("content", systemPrompt))
+        fun trimHistory(src: List<OpenAiHistoryItem>, maxTotalChars: Int, maxToolChars: Int): List<OpenAiHistoryItem> {
+            val clipped = src.mapIndexed { idx, item ->
+                val isRecent = idx >= src.size - 2
+                val cap = if (isRecent) maxToolChars else (maxToolChars / 2).coerceAtLeast(600)
+                when (item) {
+                    is OpenAiHistoryItem.ToolResult ->
+                        if (item.content.length > cap) item.copy(content = item.content.take(cap) + "\n...[truncated]") else item
+                    is OpenAiHistoryItem.Plain ->
+                        if (item.content.length > cap && idx < src.lastIndex) item.copy(content = item.content.take(cap) + "\n...[truncated]") else item
+                    is OpenAiHistoryItem.AssistantToolCalls -> item
+                }
             }
-            history.forEach { item ->
+            val result = mutableListOf<OpenAiHistoryItem>()
+            var total = 0
+            for (i in clipped.indices.reversed()) {
+                val item = clipped[i]
+                val est = when (item) {
+                    is OpenAiHistoryItem.Plain -> item.content.length
+                    is OpenAiHistoryItem.ToolResult -> item.content.length
+                    is OpenAiHistoryItem.AssistantToolCalls -> (item.content?.length ?: 0) + item.toolCalls.toString().length
+                }
+                if (result.isNotEmpty() && total + est > maxTotalChars) break
+                result.add(item)
+                total += est
+            }
+            val ordered = result.asReversed()
+            // Avoid starting with an orphaned ToolResult without its preceding AssistantToolCalls
+            val firstValid = ordered.indexOfFirst { it !is OpenAiHistoryItem.ToolResult }
+            return if (firstValid > 0) ordered.drop(firstValid) else ordered
+        }
+
+        fun buildPayload(
+            includeTools: Boolean,
+            toolsArray: JSONArray,
+            systemPromptToUse: String,
+            historyToUse: List<OpenAiHistoryItem>,
+            maxOutTokens: Int
+        ): JSONObject {
+            val msgs = JSONArray()
+            if (systemPromptToUse.isNotBlank()) {
+                msgs.put(JSONObject().put("role", "system").put("content", systemPromptToUse))
+            }
+            historyToUse.forEach { item ->
                 when (item) {
                     is OpenAiHistoryItem.Plain -> {
                         msgs.put(JSONObject().put("role", item.role).put("content", item.content))
@@ -497,10 +574,10 @@ class ComputerUseEngine(
                 put("model", targetModel)
                 put("messages", msgs)
                 put("stream", false)
-                put("max_tokens", maxTokens)
+                put("max_tokens", maxOutTokens)
                 put("temperature", temperature)
-                if (includeTools && openAiTools.length() > 0) {
-                    put("tools", openAiTools)
+                if (includeTools && toolsArray.length() > 0) {
+                    put("tools", toolsArray)
                     put("tool_choice", "auto")
                 }
             }
@@ -524,11 +601,53 @@ class ComputerUseEngine(
         }
 
         runCatching {
-            var (code, raw) = execRequest(buildPayload(includeTools = true))
-            if (code == 400 && openAiTools.length() > 0 &&
+            // Never duplicate the 47-tool XML wall alongside the native tools JSON schema!
+            val primarySystem = if (isGoogleAiStudio) compactNativeSystemPrompt else nativeSystemPrompt
+            val primaryTools = if (isGoogleAiStudio) compactOpenAiTools else openAiTools
+            val primaryHistory = if (isGoogleAiStudio) {
+                trimHistory(history, maxTotalChars = 12_000, maxToolChars = 2_800)
+            } else {
+                trimHistory(history, maxTotalChars = 28_000, maxToolChars = 5_000)
+            }
+            val primaryMaxTokens = if (isGoogleAiStudio) maxTokens.coerceAtMost(2048) else maxTokens
+
+            var (code, raw) = execRequest(
+                buildPayload(
+                    includeTools = primaryTools.length() > 0,
+                    toolsArray = primaryTools,
+                    systemPromptToUse = primarySystem,
+                    historyToUse = primaryHistory,
+                    maxOutTokens = primaryMaxTokens
+                )
+            )
+
+            // Retry with ultra-compact payload (no tool schemas + trimmed history) on prompt-too-long or 429
+            if (code !in 200..299 && (code == 413 || isPromptTooLongMessage(raw) || (isGoogleAiStudio && code == 429))) {
+                if (code == 429) delay(1200L)
+                val ultraTrimmed = trimHistory(history, maxTotalChars = 6_000, maxToolChars = 1_400)
+                val retry = execRequest(
+                    buildPayload(
+                        includeTools = false,
+                        toolsArray = JSONArray(),
+                        systemPromptToUse = compactXmlSystemPrompt,
+                        historyToUse = ultraTrimmed,
+                        maxOutTokens = maxTokens.coerceAtMost(1536)
+                    )
+                )
+                code = retry.first
+                raw = retry.second
+            } else if (code == 400 && primaryTools.length() > 0 &&
                 (raw.contains("tool", ignoreCase = true) || raw.contains("function", ignoreCase = true))
             ) {
-                val retry = execRequest(buildPayload(includeTools = false))
+                val retry = execRequest(
+                    buildPayload(
+                        includeTools = false,
+                        toolsArray = JSONArray(),
+                        systemPromptToUse = if (isGoogleAiStudio) compactXmlSystemPrompt else xmlSystemPrompt,
+                        historyToUse = primaryHistory,
+                        maxOutTokens = primaryMaxTokens
+                    )
+                )
                 code = retry.first
                 raw = retry.second
             }
@@ -537,10 +656,13 @@ class ComputerUseEngine(
                 val parsedErr = runCatching {
                     JSONObject(raw).optJSONObject("error")?.optString("message")
                 }.getOrNull()?.takeIf { it.isNotBlank() } ?: raw
-                val friendly = if (provider.id == "pollinations" && code == 402) {
-                    "Pollinations free zero-key tier limit reached (1 reply / 45s per IP). Add a free OpenRouter/Groq key for rapid bursts, or retry in a moment."
-                } else {
-                    "${provider.name} ($code): $parsedErr"
+                val friendly = when {
+                    provider.id == "pollinations" && code == 402 ->
+                        "Pollinations free zero-key tier limit reached (1 reply / 45s per IP). Add a free OpenRouter/Groq key for rapid bursts, or retry in a moment."
+                    isGoogleAiStudio && (code == 429 || isPromptTooLongMessage(parsedErr)) ->
+                        "Google AI Studio free-tier quota or input-token limit hit for $targetModel. Retried in compact mode — switch to gemini-3.5-flash-lite / gemini-3.1-flash-lite or wait ~60s."
+                    else ->
+                        "${provider.name} ($code): $parsedErr"
                 }
                 return@withContext SingleTurnResult(
                     httpStatus = code,
@@ -631,6 +753,28 @@ class ComputerUseEngine(
                     stateSummary = summary.take(300)
                 )
             )
+        }
+    }
+
+    companion object {
+        val GOOGLE_COMPACT_CORE_TOOLS: Set<String> = setOf(
+            "device.get_info", "device.get_screen_state", "device.list_apps", "device.launch_app",
+            "device.get_screen", "ui.get_hierarchy", "ui.tap", "ui.type_text", "ui.scroll",
+            "files.list", "files.read", "files.write", "web.search", "browser.get_page_content"
+        )
+
+        fun isPromptTooLongMessage(raw: String): Boolean {
+            val lower = raw.lowercase()
+            return "prompt is too long" in lower ||
+                "prompt too long" in lower ||
+                "context length" in lower ||
+                "maximum context" in lower ||
+                "token count exceeds" in lower ||
+                "input token" in lower ||
+                "request too large" in lower ||
+                "payload too large" in lower ||
+                "payload size exceeds" in lower ||
+                "exceeds the maximum" in lower
         }
     }
 }

@@ -84,7 +84,19 @@ enum class RiceWidgetId(
     PROVIDER_MATRIX("provider_matrix", "Provider Matrix", "Cycling LEDs across free repo providers", "Network"),
     POMODORO_RING("pomodoro_ring", "Focus Timer", "Interactive 25m coding sprint ring", "Utility"),
     HEX_CLOCK("hex_clock", "Hex Uptime Clock", "Live ISO clock + hex session counter", "System"),
-    ASCII_BANNER("ascii_banner", "TTY Prompt", "Minimal ~/free-claude-code shell banner", "System");
+    ASCII_BANNER("ascii_banner", "TTY Prompt", "Minimal ~/free-claude-code shell banner", "System"),
+    MANDELBROT_ZOOM("mandelbrot_zoom", "Mandelbrot Zoom", "Deep fractal zoom into Seahorse Valley (112×42)", "Ultra ASCII"),
+    JULIA_NEBULA("julia_nebula", "Julia Nebula", "Morphing complex-plane filigree shader (112×42)", "Ultra ASCII"),
+    METABALL_PLASMA("metaball_plasma", "Liquid Metaballs", "6-body implicit chrome blobs (112×42)", "Ultra ASCII"),
+    CYBER_TUNNEL("cyber_tunnel", "Hyper Tunnel", "3D rotating neon warp corridor (112×42)", "Ultra ASCII"),
+    VORONOI_CRYSTAL("voronoi_crystal", "Voronoi Caustics", "Shimmering cellular prism lattice (112×42)", "Ultra ASCII"),
+    LORENZ_ATTRACTOR("lorenz_attractor", "Lorenz Chaos", "3D z-buffered chaotic butterfly orbit (112×42)", "Ultra ASCII"),
+    LISSAJOUS_KNOT("lissajous_knot", "Torus Knot 3D", "Rotating tubular (3,5) ribbon knot (112×42)", "Ultra ASCII"),
+    RAYMARCH_SPHERE("raymarch_sphere", "Chronos Planet", "Raymarched ringed exoplanet & stars (112×42)", "Ultra ASCII"),
+    FIRE_INFERNO("fire_inferno", "Plasma Inferno", "4-octave turbulent fire & embers (112×42)", "Ultra ASCII"),
+    QUANTUM_WAVE("quantum_wave", "Quantum Waves", "3-source coherent interference hologram (112×42)", "Ultra ASCII"),
+    SUPERNOVA_BURST("supernova_burst", "Supernova Core", "Expanding shockwaves & spiral ejecta (112×42)", "Ultra ASCII"),
+    CYBER_CITY_SKYLINE("cyber_city_skyline", "Neo-Tokyo Rain", "Skyline, searchlights, rain & reflection (112×42)", "Ultra ASCII");
 
     companion object {
         fun fromId(id: String): RiceWidgetId = entries.firstOrNull { it.id == id } ?: CRAB_MASCOT

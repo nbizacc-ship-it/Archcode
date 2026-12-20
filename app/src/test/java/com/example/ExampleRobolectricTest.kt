@@ -31,11 +31,13 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `thirty-five preloaded animated widgets are registered`() {
-        assertEquals(35, RiceWidgetId.entries.size)
+    fun `forty-seven preloaded animated widgets are registered`() {
+        assertEquals(47, RiceWidgetId.entries.size)
+        assertEquals(12, RiceWidgetId.entries.count { it.category == "Ultra ASCII" })
         assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.CRAB_MASCOT })
         assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.LIVE_CODE })
         assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.DONUT_3D })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.MANDELBROT_ZOOM })
     }
 
     @Test

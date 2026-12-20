@@ -170,9 +170,23 @@ class AgentToolExecutor(
     fun buildAgentSystemPrompt(
         baseSystemPrompt: String,
         config: AgentConfig,
-        nativeToolsMode: Boolean = false
+        nativeToolsMode: Boolean = false,
+        compactMode: Boolean = false
     ): String {
         val activeSpecs = activeToolSpecs(config)
+        if (compactMode) {
+            val skillNames = config.skills.filter { it.isEnabled }.joinToString(", ") { it.name }
+            return buildString {
+                appendLine("You are ArchCode Mobile Agent on Android. Localhost preview: http://127.0.0.1:$port/preview/.")
+                appendLine("Use live tools immediately (files_write for web apps, device_get_info/device_get_screen_state for phone state, ui_* for unlocked screen control). Never claim to bypass a secure lock screen.")
+                if (skillNames.isNotBlank()) appendLine("Skills: $skillNames.")
+                if (baseSystemPrompt.isNotBlank()) appendLine(baseSystemPrompt.trim().take(400))
+                if (!nativeToolsMode) {
+                    appendLine("Tools: " + activeSpecs.joinToString(", ") { it.wireName })
+                }
+            }.trim()
+        }
+
         val toolLines = buildString {
             activeSpecs.forEach { t ->
                 val paramsHint = if (t.params.isEmpty()) "{}" else t.params.joinToString(", ") {

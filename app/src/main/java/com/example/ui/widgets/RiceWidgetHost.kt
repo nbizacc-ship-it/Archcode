@@ -77,8 +77,11 @@ fun RiceAnimatedWidget(
     val tokens = LocalRiceTokens.current
     val shape = RoundedCornerShape(tokens.cornerRadius)
     val isScenic = widgetId == RiceWidgetId.LAKESIDE_ASCII
-    val isAsciiArt = widgetId.category == "ASCII" || widgetId.category == "Scenic" || widgetId == RiceWidgetId.CAT_NAP || widgetId == RiceWidgetId.NYAN_PULSE
+    val isUltraAscii = widgetId.category == "Ultra ASCII"
+    val isAsciiArt = isUltraAscii || widgetId.category == "ASCII" || widgetId.category == "Scenic" || widgetId == RiceWidgetId.CAT_NAP || widgetId == RiceWidgetId.NYAN_PULSE
     val heightDp = when {
+        isUltraAscii && compactPreview -> 156.dp
+        isUltraAscii -> 268.dp
         isScenic && compactPreview -> 146.dp
         isScenic -> 248.dp
         isAsciiArt && compactPreview -> 142.dp
@@ -141,6 +144,18 @@ fun RiceAnimatedWidget(
             RiceWidgetId.POMODORO_RING -> PomodoroRingWidget(telemetry)
             RiceWidgetId.HEX_CLOCK -> HexClockWidget(telemetry)
             RiceWidgetId.ASCII_BANNER -> AsciiBannerWidget(telemetry)
+            RiceWidgetId.MANDELBROT_ZOOM -> MandelbrotZoomWidget(telemetry)
+            RiceWidgetId.JULIA_NEBULA -> JuliaNebulaWidget(telemetry)
+            RiceWidgetId.METABALL_PLASMA -> MetaballPlasmaWidget(telemetry)
+            RiceWidgetId.CYBER_TUNNEL -> CyberTunnelWidget(telemetry)
+            RiceWidgetId.VORONOI_CRYSTAL -> VoronoiCrystalWidget(telemetry)
+            RiceWidgetId.LORENZ_ATTRACTOR -> LorenzAttractorWidget(telemetry)
+            RiceWidgetId.LISSAJOUS_KNOT -> LissajousKnotWidget(telemetry)
+            RiceWidgetId.RAYMARCH_SPHERE -> RaymarchSphereWidget(telemetry)
+            RiceWidgetId.FIRE_INFERNO -> FireInfernoWidget(telemetry)
+            RiceWidgetId.QUANTUM_WAVE -> QuantumWaveWidget(telemetry)
+            RiceWidgetId.SUPERNOVA_BURST -> SupernovaBurstWidget(telemetry)
+            RiceWidgetId.CYBER_CITY_SKYLINE -> CyberCitySkylineWidget(telemetry)
         }
     }
 }

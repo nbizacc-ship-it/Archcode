@@ -1191,10 +1191,13 @@ class LocalHttpProxyServer(
                     val parsedMsg = runCatching {
                         JSONObject(errBody).optJSONObject("error")?.optString("message")
                     }.getOrNull()?.takeIf { it.isNotBlank() } ?: errBody
-                    val friendly = if (provider.id == "pollinations" && resp.code == 402) {
-                        "Pollinations free zero-key tier limit reached (1 reply / 45s per IP). Wait a moment and resend, or add a free OpenRouter/Groq key for rapid bursts."
-                    } else {
-                        "${provider.name} (${resp.code}): $parsedMsg"
+                    val friendly = when {
+                        provider.id == "pollinations" && resp.code == 402 ->
+                            "Pollinations free zero-key tier limit reached (1 reply / 45s per IP). Wait a moment and resend, or add a free OpenRouter/Groq key for rapid bursts."
+                        provider.id == "google_aistudio" && (resp.code == 429 || resp.code == 413 || parsedMsg.contains("token", ignoreCase = true) || parsedMsg.contains("prompt", ignoreCase = true)) ->
+                            "Google AI Studio free-tier limit ($targetModel): $parsedMsg — try gemini-3.5-flash-lite / gemini-3.1-flash-lite or wait ~60s."
+                        else ->
+                            "${provider.name} (${resp.code}): $parsedMsg"
                     }
                     ProxyRuntimeManager.appendLog(
                         "POST",

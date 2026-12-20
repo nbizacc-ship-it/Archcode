@@ -767,13 +767,21 @@ fun ModelSwitcherBottomSheet(
                 modifier = Modifier.fillMaxWidth()
             )
             LazyColumn(
-                modifier = Modifier.height(340.dp),
+                modifier = Modifier.height(400.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 providers.filter { it.isEnabled }.forEach { prov ->
                     val models = prov.availableModelsCsv.split(",")
                         .map { it.trim() }
-                        .filter { it.isNotEmpty() && (filter.isBlank() || it.contains(filter, true) || prov.name.contains(filter, true)) }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                        .filter {
+                            filter.isBlank() ||
+                                it.contains(filter, true) ||
+                                prov.name.contains(filter, true) ||
+                                prov.shortTag.contains(filter, true) ||
+                                (filter.equals("free", ignoreCase = true) && prov.isFreeTier)
+                        }
 
                     if (models.isNotEmpty()) {
                         item(key = "header_${prov.id}") {
@@ -784,7 +792,7 @@ fun ModelSwitcherBottomSheet(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "${prov.name} (${prov.shortTag})",
+                                    text = "${prov.name} (${prov.shortTag}) · ${models.size}",
                                     fontFamily = tokens.codeFont,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,

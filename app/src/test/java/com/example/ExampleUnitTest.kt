@@ -5,6 +5,7 @@ import com.example.agent.AgentRepository
 import com.example.agent.AgentSkill
 import com.example.agent.AgentSkillsCatalog
 import com.example.agent.AgentToolExecutor
+import com.example.computeruse.ComputerUseEngine
 import com.example.computeruse.ComputerUseToolRegistry
 import com.example.computeruse.HumanGestureMath
 import com.example.computeruse.TerminalExecutionEngine
@@ -12,6 +13,7 @@ import com.example.computeruse.ToolRiskLevel
 import com.example.data.local.DefaultRepoSeed
 import com.example.data.preferences.RiceConfig
 import com.example.data.preferences.RiceWidgetId
+import com.example.data.network.RepoProviderSyncService
 import com.example.data.network.SandboxGeminiProvider
 import com.example.data.network.SimpleChatTurn
 import com.google.firebase.ai.type.FinishReason
@@ -25,7 +27,8 @@ import org.junit.Test
 class ExampleUnitTest {
     @Test
     fun preloadedAnimatedWidgetsIncludeCrabLiveCodeLakesideAndNewAsciiArtPack() {
-        assertEquals(35, RiceWidgetId.entries.size)
+        assertEquals(47, RiceWidgetId.entries.size)
+        assertEquals(12, RiceWidgetId.entries.count { it.category == "Ultra ASCII" })
         assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.CRAB_MASCOT })
         assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.LIVE_CODE })
         assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.LAKESIDE_ASCII })
@@ -33,6 +36,19 @@ class ExampleUnitTest {
         assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.ASCIIQUARIUM })
         assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.BLACK_HOLE })
         assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.NYAN_PULSE })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.MANDELBROT_ZOOM })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.LORENZ_ATTRACTOR })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.RAYMARCH_SPHERE })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.CYBER_CITY_SKYLINE })
+    }
+
+    @Test
+    fun googleAiStudioPromptTooLongDetectionAndCompactToolsWork() {
+        assertTrue(ComputerUseEngine.isPromptTooLongMessage("Prompt is too long: 38400 > 32768"))
+        assertTrue(ComputerUseEngine.isPromptTooLongMessage("The input token count exceeds the maximum number of tokens"))
+        assertTrue(ComputerUseEngine.isPromptTooLongMessage("Request payload size exceeds limit"))
+        assertFalse(ComputerUseEngine.isPromptTooLongMessage("hello world"))
+        assertTrue(ComputerUseEngine.GOOGLE_COMPACT_CORE_TOOLS.size in 10..20)
     }
 
     @Test
@@ -63,6 +79,24 @@ class ExampleUnitTest {
         assertTrue(providers.any { it.id == "opencode_zen" && it.baseUrl == "https://opencode.ai/zen/v1" && it.isFreeTier })
         assertTrue(providers.any { it.id == "openrouter" && it.isFreeTier })
         assertTrue(providers.any { it.id == "nvidia_nim" && it.isFreeTier })
+
+        val byId = providers.associateBy { it.id }
+        assertTrue(byId.getValue("openrouter").availableModelsCsv.contains("openrouter/free"))
+        assertTrue(byId.getValue("openrouter").availableModelsCsv.contains("nvidia/nemotron-3-ultra-550b-a55b:free"))
+        assertTrue(byId.getValue("openrouter").availableModelsCsv.contains("google/gemma-4-31b-it:free"))
+        assertTrue(byId.getValue("opencode_zen").availableModelsCsv.contains("deepseek-v4.1-flash-free"))
+        assertTrue(byId.getValue("groq").availableModelsCsv.contains("openai/gpt-oss-120b"))
+        assertTrue(byId.getValue("cerebras").availableModelsCsv.contains("qwen-3.8-27b"))
+        assertTrue(byId.getValue("google_aistudio").availableModelsCsv.contains("gemini-3.8-flash"))
+        assertTrue(byId.getValue("nvidia_nim").availableModelsCsv.contains("deepseek-ai/deepseek-v4.1-flash"))
+        assertTrue(byId.getValue("ollama").availableModelsCsv.contains("qwen3.5:9b"))
+        assertFalse(byId.getValue("mistral").isFreeTier)
+
+        val merged = RepoProviderSyncService.mergeModelCsv("a,b,a", "b,c,d", maxItems = 3)
+        assertEquals("a,b,c", merged)
+        assertTrue(RepoProviderSyncService.isChatCandidateModel("openai/gpt-oss-120b"))
+        assertFalse(RepoProviderSyncService.isChatCandidateModel("whisper-large-v3-turbo"))
+        assertFalse(RepoProviderSyncService.isChatCandidateModel("meta-llama/llama-prompt-guard-2-22m"))
     }
 
     @Test

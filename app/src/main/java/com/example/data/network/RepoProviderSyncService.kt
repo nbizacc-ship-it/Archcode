@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
@@ -50,9 +51,16 @@ class RepoProviderSyncService(context: Context) {
                 if (existing == null) {
                     db.providerConfigDao().upsert(applyBuildConfigSecrets(seed))
                 } else {
-                    val updated = applyBuildConfigSecrets(existing)
-                    if (updated.apiKey != existing.apiKey) {
-                        db.providerConfigDao().upsert(updated)
+                    val mergedCsv = mergeModelCsv(existing.availableModelsCsv, seed.availableModelsCsv)
+                    val withSecret = applyBuildConfigSecrets(existing)
+                    if (withSecret.apiKey != existing.apiKey || mergedCsv != existing.availableModelsCsv || existing.signupHint != seed.signupHint) {
+                        db.providerConfigDao().upsert(
+                            withSecret.copy(
+                                availableModelsCsv = mergedCsv,
+                                signupHint = seed.signupHint,
+                                isFreeTier = seed.isFreeTier
+                            )
+                        )
                     }
                 }
             }
@@ -72,7 +80,8 @@ class RepoProviderSyncService(context: Context) {
                     apiKey = saved.apiKey,
                     isEnabled = saved.isEnabled,
                     defaultModelId = saved.defaultModelId,
-                    mappedTier = saved.mappedTier
+                    mappedTier = saved.mappedTier,
+                    availableModelsCsv = mergeModelCsv(saved.availableModelsCsv, seed.availableModelsCsv)
                 )
             } else {
                 seed
@@ -83,7 +92,7 @@ class RepoProviderSyncService(context: Context) {
         var githubSynced = false
         var repoStars = 0
 
-        // Fetch live metadata from alishahryar1/free-claude-code
+        // 1. Fetch live metadata from alishahryar1/free-claude-code
         runCatching {
             val req = Request.Builder()
                 .url("https://api.github.com/repos/alishahryar1/free-claude-code")
@@ -108,7 +117,7 @@ class RepoProviderSyncService(context: Context) {
             }
         }
 
-        // Refresh live :free models from OpenRouter public catalog when reachable
+        // 2. Refresh live :free models from OpenRouter public catalog (keep openrouter/free + top 40)
         runCatching {
             val req = Request.Builder()
                 .url("https://openrouter.ai/api/v1/models")
@@ -118,23 +127,28 @@ class RepoProviderSyncService(context: Context) {
                 if (resp.isSuccessful) {
                     val data = JSONObject(resp.body?.string().orEmpty()).optJSONArray("data")
                     if (data != null) {
-                        val freeIds = mutableListOf<String>()
+                        val freeIds = mutableListOf("openrouter/free")
                         for (i in 0 until data.length()) {
-                            val id = data.optJSONObject(i)?.optString("id").orEmpty()
-                            if (id.endsWith(":free") && freeIds.size < 12) {
+                            val id = data.optJSONObject(i)?.optString("id").orEmpty().trim()
+                            if (id.endsWith(":free") && id !in freeIds) {
                                 freeIds.add(id)
                             }
                         }
-                        if (freeIds.isNotEmpty()) {
+                        if (freeIds.size > 1) {
                             val idx = baseProviders.indexOfFirst { it.id == "openrouter" }
                             if (idx >= 0) {
                                 val current = baseProviders[idx]
+                                val merged = mergeModelCsv(
+                                    freeIds.take(40).joinToString(","),
+                                    current.availableModelsCsv,
+                                    maxItems = 40
+                                )
                                 baseProviders[idx] = current.copy(
-                                    availableModelsCsv = freeIds.joinToString(","),
-                                    defaultModelId = if (current.defaultModelId in freeIds) {
+                                    availableModelsCsv = merged,
+                                    defaultModelId = if (current.defaultModelId in merged.split(",")) {
                                         current.defaultModelId
                                     } else {
-                                        freeIds.first()
+                                        "openrouter/free"
                                     }
                                 )
                             }
@@ -144,7 +158,42 @@ class RepoProviderSyncService(context: Context) {
             }
         }
 
-        // Refresh live models from OpenCode Zen public catalog (prioritizing free models)
+        // 3. Refresh live zero-key models from Pollinations public catalog
+        runCatching {
+            val idx = baseProviders.indexOfFirst { it.id == "pollinations" }
+            if (idx >= 0) {
+                val req = Request.Builder()
+                    .url("https://text.pollinations.ai/models")
+                    .addHeader("User-Agent", "ArchCode-Android")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string().orEmpty().trim()
+                        val arr = if (body.startsWith("[")) JSONArray(body) else JSONObject(body).optJSONArray("data")
+                        if (arr != null) {
+                            val ids = mutableListOf<String>()
+                            for (i in 0 until arr.length()) {
+                                val item = arr.opt(i)
+                                val id = when (item) {
+                                    is JSONObject -> item.optString("name").ifBlank { item.optString("id") }.trim()
+                                    is String -> item.trim()
+                                    else -> ""
+                                }
+                                if (id.isNotEmpty() && id !in ids) ids.add(id)
+                            }
+                            if (ids.isNotEmpty()) {
+                                val current = baseProviders[idx]
+                                baseProviders[idx] = current.copy(
+                                    availableModelsCsv = mergeModelCsv(ids.take(24).joinToString(","), current.availableModelsCsv, maxItems = 24)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Refresh live models from OpenCode Zen public catalog (prioritizing free models)
         runCatching {
             val zenIdx = baseProviders.indexOfFirst { it.id == "opencode_zen" }
             if (zenIdx >= 0) {
@@ -167,11 +216,12 @@ class RepoProviderSyncService(context: Context) {
                             val freeFirst = allIds.sortedByDescending { id ->
                                 id.contains("free", ignoreCase = true) ||
                                     id == "big-pickle" ||
-                                    id == "grok-code"
-                            }.distinct().take(16)
+                                    id == "grok-code" ||
+                                    id.contains("flash", ignoreCase = true)
+                            }.distinct().take(24)
                             if (freeFirst.isNotEmpty()) {
                                 baseProviders[zenIdx] = current.copy(
-                                    availableModelsCsv = freeFirst.joinToString(","),
+                                    availableModelsCsv = mergeModelCsv(freeFirst.joinToString(","), current.availableModelsCsv, maxItems = 24),
                                     defaultModelId = if (current.defaultModelId in freeFirst) {
                                         current.defaultModelId
                                     } else {
@@ -180,6 +230,40 @@ class RepoProviderSyncService(context: Context) {
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // 5. Refresh live /models from OpenAI-compatible providers when reachable (keyed or local Ollama)
+        listOf("nvidia_nim", "groq", "cerebras", "google_aistudio", "mistral", "ollama").forEach { pid ->
+            runCatching {
+                val idx = baseProviders.indexOfFirst { it.id == pid }
+                if (idx < 0) return@runCatching
+                val current = baseProviders[idx]
+                val needsKey = pid != "ollama"
+                if (needsKey && (current.apiKey.isBlank() || current.apiKey == "zero-key")) return@runCatching
+
+                val url = current.baseUrl.trimEnd('/') + "/models"
+                val reqBuilder = Request.Builder()
+                    .url(url)
+                    .addHeader("User-Agent", "ArchCode-Android")
+                if (current.apiKey.isNotBlank() && current.apiKey != "zero-key") {
+                    reqBuilder.addHeader("Authorization", "Bearer ${current.apiKey}")
+                }
+                client.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val data = JSONObject(resp.body?.string().orEmpty()).optJSONArray("data") ?: return@use
+                    val liveIds = buildList {
+                        for (i in 0 until data.length()) {
+                            val id = data.optJSONObject(i)?.optString("id").orEmpty().trim()
+                            if (id.isNotEmpty() && isChatCandidateModel(id)) add(id)
+                        }
+                    }.distinct().take(28)
+                    if (liveIds.isNotEmpty()) {
+                        baseProviders[idx] = current.copy(
+                            availableModelsCsv = mergeModelCsv(liveIds.joinToString(","), current.availableModelsCsv, maxItems = 30)
+                        )
                     }
                 }
             }
@@ -199,7 +283,7 @@ class RepoProviderSyncService(context: Context) {
         val summary = if (githubSynced) {
             "Synced alishahryar1/free-claude-code (${if (repoStars > 0) "$repoStars★ · " else ""}${finalList.size} providers, $totalModels models)"
         } else {
-            "Loaded bundled free-claude-code presets (${finalList.size} providers, $totalModels models)"
+            "Loaded curated free-model catalogs (${finalList.size} providers, $totalModels models)"
         }
 
         RepoSyncResult(
@@ -208,5 +292,26 @@ class RepoProviderSyncService(context: Context) {
             summary = summary,
             syncedFromGitHub = githubSynced
         )
+    }
+
+    companion object {
+        private val NON_CHAT_MARKERS = listOf(
+            "whisper", "tts", "orpheus", "embedding", "embed-", "rerank", "guard", "safeguard",
+            "imagen", "veo", "aqa", "moderation", "audio-"
+        )
+
+        fun isChatCandidateModel(modelId: String): Boolean {
+            val lower = modelId.lowercase()
+            return NON_CHAT_MARKERS.none { it in lower }
+        }
+
+        fun mergeModelCsv(primaryCsv: String, fallbackCsv: String, maxItems: Int = 40): String {
+            return (primaryCsv.split(',') + fallbackCsv.split(','))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(maxItems.coerceAtLeast(1))
+                .joinToString(",")
+        }
     }
 }
