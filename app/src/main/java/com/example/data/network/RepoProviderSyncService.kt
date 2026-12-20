@@ -278,11 +278,41 @@ class RepoProviderSyncService(context: Context) {
                             val id = data.optJSONObject(i)?.optString("id").orEmpty().trim()
                             if (id.isNotEmpty() && isChatCandidateModel(id) && !isRetiredModel(pid, id)) add(id)
                         }
-                    }.distinct().take(28)
+                    }.distinct()
                     if (liveIds.isNotEmpty()) {
-                        baseProviders[idx] = current.copy(
-                            availableModelsCsv = mergeModelCsv(liveIds.joinToString(","), current.availableModelsCsv, maxItems = 30)
-                        )
+                        if (pid == "nvidia_nim") {
+                            val prioritized = liveIds.sortedByDescending { id ->
+                                val low = id.lowercase()
+                                when {
+                                    "deepseek-v4.1-flash" in low -> 100
+                                    "nemotron-3.5-super-vl" in low -> 95
+                                    "nemotron-3.5-lightning" in low -> 90
+                                    "nemotron-3-ultra" in low -> 85
+                                    "deepseek-v4" in low -> 80
+                                    "qwen4" in low || "qwen3" in low -> 70
+                                    "llama-3.1-70b" in low -> 65
+                                    "llama-3.1-8b" in low -> 60
+                                    "deepseek" in low -> 55
+                                    "nemotron" in low -> 50
+                                    "kimi" in low -> 45
+                                    else -> 10
+                                }
+                            }.take(40)
+                            val nextDefault = if (current.defaultModelId in prioritized) {
+                                current.defaultModelId
+                            } else {
+                                prioritized.first()
+                            }
+                            baseProviders[idx] = current.copy(
+                                availableModelsCsv = prioritized.joinToString(","),
+                                defaultModelId = nextDefault
+                            )
+                        } else {
+                            val limited = liveIds.take(28)
+                            baseProviders[idx] = current.copy(
+                                availableModelsCsv = mergeModelCsv(limited.joinToString(","), current.availableModelsCsv, maxItems = 30)
+                            )
+                        }
                     }
                 }
             }
@@ -373,7 +403,17 @@ class RepoProviderSyncService(context: Context) {
         )
 
         private val PROVIDER_RETIRED_EXACT: Map<String, Set<String>> = mapOf(
-            "cerebras" to setOf("llama-3.3-70b", "llama3.1-8b", "gemma-4-31b")
+            "cerebras" to setOf("llama-3.3-70b", "llama3.1-8b", "gemma-4-31b"),
+            "nvidia_nim" to setOf(
+                // Incomplete slugs that return HTTP 404 on integrate.api.nvidia.com/v1
+                "nvidia/nemotron-3.5-super",
+                "nvidia/nemotron-3.5-super-vl",
+                "nvidia/nemotron-3.5-lightning",
+                "nvidia/nemotron-3.5-bolt",
+                "nvidia/nemotron-3.5-decision-8b",
+                "deepseek-ai/deepseek-r1",
+                "moonshotai/kimi-k2-instruct"
+            )
         )
 
         fun isRetiredModel(providerId: String, modelId: String): Boolean {

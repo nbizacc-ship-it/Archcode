@@ -165,11 +165,11 @@ object DefaultRepoSeed {
             baseUrl = "https://integrate.api.nvidia.com/v1",
             apiFormat = "OPENAI",
             defaultModelId = "deepseek-ai/deepseek-v4.1-flash",
-            availableModelsCsv = "deepseek-ai/deepseek-v4.1-flash,nvidia/nemotron-3-ultra-550b-a55b,nvidia/nemotron-3.5-super,nvidia/nemotron-3.5-super-vl,nvidia/nemotron-3.5-lightning,nvidia/nemotron-3.5-bolt,nvidia/nemotron-3.5-decision-8b,moonshotai/kimi-k2-instruct,deepseek-ai/deepseek-r1",
+            availableModelsCsv = "deepseek-ai/deepseek-v4.1-flash,nvidia/nemotron-3.5-super-vl-120b-a12b,nvidia/nemotron-3.5-lightning-30b-a3b,nvidia/nemotron-3-ultra-550b-a55b,deepseek-ai/deepseek-v4-flash,deepseek-ai/deepseek-v4-pro,qwen/qwen4-35b-a3b,meta/llama-3.1-70b-instruct,meta/llama-3.1-8b-instruct,meta/llama-3.2-3b-instruct",
             mappedTier = "opus",
             isEnabled = true,
             isFreeTier = true,
-            signupHint = "Free serverless prototyping endpoints at build.nvidia.com",
+            signupHint = "Free serverless endpoints at build.nvidia.com (tap Sync to load exact IDs enabled for your key)",
             sortOrder = 1
         ),
         ProviderConfigEntity(

@@ -659,6 +659,8 @@ class ComputerUseEngine(
                 val friendly = when {
                     provider.id == "pollinations" && code == 402 ->
                         "Pollinations free zero-key tier limit reached (1 reply / 45s per IP). Add a free OpenRouter/Groq key for rapid bursts, or retry in a moment."
+                    provider.id == "nvidia_nim" && code == 404 ->
+                        "NVIDIA NIM 404 for $targetModel — this model isn't enabled for your key or the endpoint moved. Tap Sync in Providers to load live models from integrate.api.nvidia.com/v1, or regenerate your key at build.nvidia.com with Public API Endpoints enabled."
                     isGoogleAiStudio && (code == 429 || isPromptTooLongMessage(parsedErr)) ->
                         "Google AI Studio free-tier quota or input-token limit hit for $targetModel. Retried in compact mode — switch to gemini-3.5-flash-lite / gemini-3.1-flash-lite or wait ~60s."
                     else ->

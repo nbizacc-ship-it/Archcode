@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -102,7 +101,7 @@ internal object PortraitAsciiLoader {
      * Bakes an ultra-dense 27K-character ASCII portrait into a sharp ARGB_8888 Bitmap once
      * so GPU drawBitmapMesh can breathe, sway hair, tilt, and animate signature FX at 60fps.
      */
-    fun bakeToBitmap(frame: AartFrame, cellW: Float = 6f, cellH: Float = 9.7f): Bitmap {
+    fun bakeToBitmap(frame: AartFrame, cellW: Float = 5.2f, cellH: Float = 8.4f): Bitmap {
         val bw = (frame.w * cellW).roundToInt().coerceAtLeast(1)
         val bh = (frame.h * cellH).roundToInt().coerceAtLeast(1)
         val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
@@ -113,32 +112,32 @@ internal object PortraitAsciiLoader {
         val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.MONOSPACE
             isSubpixelText = true
-            isFakeBoldText = true
+            isFakeBoldText = false
             textAlign = Paint.Align.CENTER
-            textSize = cellH * 1.18f
+            textSize = cellH * 1.04f
         }
         val fm = glyphPaint.fontMetrics
         val baselineOffset = cellH * 0.5f - (fm.ascent + fm.descent) * 0.5f
         val chBuf = CharArray(1)
 
-        // Subtle phosphor halo behind bright highlights (eyes, daisy, white shirt, crimson tips)
-        val glowR = cellH * 1.25f
+        // Whisper-light phosphor halo only on bright specular spots so linework stays razor-sharp
+        val glowR = cellH * 0.72f
         for (y in 0 until frame.h step 2) {
             val rowOff = y * frame.w
             val cy = (y + 0.5f) * cellH
             for (x in 0 until frame.w step 2) {
                 val idx = rowOff + x
                 val l = frame.lum[idx]
-                if (l > 0.58f) {
+                if (l > 0.78f) {
                     val c = frame.colors[idx]
                     if (c == 0) continue
-                    glowPaint.color = withAlphaRgb(c, (l - 0.52f) * 0.22f)
+                    glowPaint.color = withAlphaRgb(c, (l - 0.72f) * 0.08f)
                     canvas.drawCircle((x + 0.5f) * cellW, cy, glowR, glowPaint)
                 }
             }
         }
 
-        // Render every single ultra-dense colored ASCII glyph
+        // Render every single ultra-dense colored ASCII glyph crisply
         for (y in 0 until frame.h) {
             val by = y * cellH + baselineOffset
             val rowOff = y * frame.w
@@ -234,8 +233,8 @@ internal fun exactGradient(t: Float, vararg stops: Int): Int {
 }
 
 /**
- * Pure OLED-black high-speed phosphor ASCII canvas using nativeCanvas.drawText.
- * Renders glowing true-color RGB glyphs at smooth 60fps with zero per-glyph String allocations.
+ * Pure OLED-black crisp phosphor ASCII canvas using nativeCanvas.drawText.
+ * Executes buffer drawing strictly inside Canvas draw phase at 60fps for smooth animation.
  */
 @Composable
 internal fun MythicGlyphCanvas(
@@ -247,16 +246,18 @@ internal fun MythicGlyphCanvas(
     cellAspect: Float = 0.62f,
     bgHex: Long = 0xFF000000,
     showHeader: Boolean = true,
-    bloomStrength: Float = 1f,
-    draw: FastGlyphBuffer.(w: Int, h: Int) -> Unit
+    bloomStrength: Float = 0.65f,
+    speed: Float = 1f,
+    draw: FastGlyphBuffer.(w: Int, h: Int, t: Float) -> Unit
 ) {
     val tokens = LocalRiceTokens.current
+    val timeState = rememberAsciiAnimationTimeState(speed)
     val buffer = remember(cols, rows) { FastGlyphBuffer(cols, rows) }
     val glyphPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.MONOSPACE
             isSubpixelText = true
-            isFakeBoldText = true
+            isFakeBoldText = false
             textAlign = Paint.Align.CENTER
         }
     }
@@ -267,9 +268,6 @@ internal fun MythicGlyphCanvas(
     }
     val chBuf = remember { CharArray(1) }
 
-    buffer.clear()
-    buffer.draw(cols, rows)
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -279,13 +277,17 @@ internal fun MythicGlyphCanvas(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(
-                    start = 4.dp,
-                    end = 4.dp,
+                    start = 6.dp,
+                    end = 6.dp,
                     top = if (showHeader) 18.dp else 4.dp,
-                    bottom = 4.dp
+                    bottom = 6.dp
                 )
         ) {
             if (size.width <= 1f || size.height <= 1f) return@Canvas
+            val t = timeState.floatValue
+            buffer.clear()
+            buffer.draw(cols, rows, t)
+
             val maxCellW = size.width / cols
             val maxCellH = size.height / rows
             val cellH = min(maxCellH, maxCellW / cellAspect)
@@ -293,33 +295,33 @@ internal fun MythicGlyphCanvas(
             val originX = (size.width - cols * cellW) * 0.5f
             val originY = (size.height - rows * cellH) * 0.5f
 
-            glyphPaint.textSize = cellH * 1.08f
+            glyphPaint.textSize = cellH * 1.00f
             val fm = glyphPaint.fontMetrics
             val baselineOffset = cellH * 0.5f - (fm.ascent + fm.descent) * 0.5f
 
             drawIntoCanvas { canvas ->
                 val nc = canvas.nativeCanvas
 
-                // Pass 1: Soft phosphor bloom halos on bright glowing glyphs
+                // Pass 1: Subtle OLED phosphor halo only on bright glyphs (keeps characters sharp)
                 if (bloomStrength > 0.05f) {
-                    val baseR = cellH * 1.08f
+                    val baseR = cellH * 0.68f
                     for (y in 0 until rows) {
                         val cy = originY + (y + 0.5f) * cellH
                         val rowOff = y * cols
                         for (x in 0 until cols) {
                             val idx = rowOff + x
                             val b = buffer.glow[idx] * bloomStrength
-                            if (b <= 0.14f) continue
+                            if (b <= 0.36f) continue
                             val color = buffer.colors[idx]
                             if (color == 0) continue
                             val cx = originX + (x + 0.5f) * cellW
-                            glowPaint.color = withAlphaRgb(color, (b * 0.19f).coerceAtMost(0.32f))
-                            nc.drawCircle(cx, cy, baseR * (0.78f + b * 0.62f), glowPaint)
+                            glowPaint.color = withAlphaRgb(color, (b * 0.09f).coerceAtMost(0.12f))
+                            nc.drawCircle(cx, cy, baseR * (0.72f + b * 0.35f), glowPaint)
                         }
                     }
                 }
 
-                // Pass 2: Crisp monospace glyphs
+                // Pass 2: Razor-sharp monospace glyphs
                 for (y in 0 until rows) {
                     val by = originY + y * cellH + baselineOffset
                     val rowOff = y * cols
@@ -369,8 +371,8 @@ internal fun MythicGlyphCanvas(
 
 /**
  * Renders an ultra-high-res 27K-character ASCII portrait cached onto an ARGB_8888 Bitmap,
- * animated live at 60fps via GPU drawBitmapMesh (breathing, hair sway, subtle head tilt)
- * layered with signature scene underlay & foreground FX shaders!
+ * animated live at 60fps via GPU drawBitmapMesh (gentle breathing & hair sway)
+ * layered with clean ambient scene motion — zero distracting eye overlays.
  */
 @Composable
 internal fun PortraitAsciiWidget(
@@ -379,32 +381,22 @@ internal fun PortraitAsciiWidget(
     badge: String,
     accentColor: Color,
     speed: Float = 1f,
-    breathAmp: Float = 0.011f,
-    hairSwayAmp: Float = 0.014f,
-    tiltAmp: Float = 0.008f,
+    breathAmp: Float = 0.006f,
+    hairSwayAmp: Float = 0.008f,
+    tiltAmp: Float = 0.004f,
     underlayDraw: (DrawScope.(t: Float, ox: Float, oy: Float, dw: Float, dh: Float) -> Unit)? = null,
     overlayDraw: (DrawScope.(t: Float, ox: Float, oy: Float, dw: Float, dh: Float) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val tokens = LocalRiceTokens.current
-    val t = rememberAsciiAnimationTime(speed)
+    val timeState = rememberAsciiAnimationTimeState(speed)
 
     val bakedState by produceState<Pair<AartFrame, Bitmap>?>(initialValue = null, key1 = assetName) {
         val loaded = PortraitAsciiLoader.load(context, assetName) ?: return@produceState
         val bmp = withContext(Dispatchers.Default) {
-            PortraitAsciiLoader.bakeToBitmap(loaded, cellW = 6f, cellH = 9.7f)
+            PortraitAsciiLoader.bakeToBitmap(loaded, cellW = 5.2f, cellH = 8.4f)
         }
         value = loaded to bmp
-    }
-
-    DisposableEffect(bakedState?.second) {
-        val bmpToRecycle = bakedState?.second
-        onDispose {
-            // Keep GC safe: do not recycle if still drawn in same frame
-            if (bmpToRecycle != null && !bmpToRecycle.isRecycled) {
-                bmpToRecycle.recycle()
-            }
-        }
     }
 
     val meshCols = 8
@@ -427,7 +419,7 @@ internal fun PortraitAsciiWidget(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = "BAKING 27K-CHAR ASCII...",
+                    text = "LOADING ASCII PORTRAIT...",
                     fontFamily = tokens.codeFont,
                     fontSize = 10.sp,
                     color = accentColor
@@ -436,14 +428,15 @@ internal fun PortraitAsciiWidget(
         } else {
             val frame = loaded.first
             val bmp = loaded.second
-            val aspect = (frame.w * 0.62f) / frame.h
+            val aspect = (frame.w * (5.2f / 8.4f)) / frame.h
 
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = 2.dp, end = 2.dp, top = 16.dp, bottom = 2.dp)
+                    .padding(start = 10.dp, end = 10.dp, top = 18.dp, bottom = 6.dp)
             ) {
                 if (size.width <= 1f || size.height <= 1f || bmp.isRecycled) return@Canvas
+                val t = timeState.floatValue
 
                 val drawH = min(size.height, size.width / aspect)
                 val drawW = drawH * aspect
@@ -451,34 +444,31 @@ internal fun PortraitAsciiWidget(
                 val oy = (size.height - drawH) * 0.5f
                 dstRect.set(ox, oy, ox + drawW, oy + drawH)
 
-                // Signature background aura / slash lines / rainy glass behind the character
+                // Clean background mood behind portrait
                 underlayDraw?.invoke(this, t, ox, oy, drawW, drawH)
 
-                // Smooth organic vertex warp for breathing, hair wind-sway, and subtle head motion
-                val breath = sin(t * 2.15f) * breathAmp
-                val swayPrimary = sin(t * 1.45f) * hairSwayAmp
-                val swaySecondary = sin(t * 2.9f + 1.1f) * (hairSwayAmp * 0.35f)
-                val headTilt = sin(t * 0.95f) * tiltAmp
+                // Subtle organic vertex warp for natural breathing & gentle hair sway
+                val breath = sin(t * 1.95f) * breathAmp
+                val swayPrimary = sin(t * 1.25f) * hairSwayAmp
+                val swaySecondary = sin(t * 2.4f + 1.1f) * (hairSwayAmp * 0.30f)
+                val headTilt = sin(t * 0.85f) * tiltAmp
 
                 var ptr = 0
                 for (r in 0..meshRows) {
                     val v = r.toFloat() / meshRows
-                    // Hair & head region sways more near outer edges; chest breathes subtly
                     val topWeight = (1f - v).coerceIn(0f, 1f)
                     val chestWeight = (sin(v * Math.PI.toFloat()) * (0.35f + v * 0.65f))
                     for (c in 0..meshCols) {
                         val u = c.toFloat() / meshCols
-                        val edgeFactor = (u - 0.5f) * 2f // -1 left .. +1 right
+                        val edgeFactor = (u - 0.5f) * 2f
                         val absEdge = kotlin.math.abs(edgeFactor)
 
-                        // Hair wind sway stronger on lower/outer bangs & head tilt around neck pivot
-                        val dxNorm = (swayPrimary * (0.35f + topWeight * 0.75f) * (0.3f + absEdge * 0.8f)) +
-                            (swaySecondary * sin(v * 5.2f + u * 2.4f) * absEdge) +
-                            (headTilt * (0.78f - v))
-                        // Subtle breathing lift & expansion
+                        val dxNorm = (swayPrimary * (0.35f + topWeight * 0.70f) * (0.25f + absEdge * 0.75f)) +
+                            (swaySecondary * sin(v * 4.8f + u * 2.2f) * absEdge) +
+                            (headTilt * (0.75f - v))
                         val dyNorm = (-breath * chestWeight) +
-                            (headTilt * edgeFactor * 0.45f) +
-                            (sin(t * 2.15f + u * 1.6f) * breathAmp * 0.35f * topWeight)
+                            (headTilt * edgeFactor * 0.35f) +
+                            (sin(t * 1.95f + u * 1.4f) * breathAmp * 0.28f * topWeight)
 
                         meshVerts[ptr++] = ox + (u + dxNorm) * drawW
                         meshVerts[ptr++] = oy + (v + dyNorm) * drawH
@@ -498,7 +488,7 @@ internal fun PortraitAsciiWidget(
                     )
                 }
 
-                // Signature scene foreground animation (eye glint flares, blink shimmer, petals, sparks, rain)
+                // Subtle ambient scene particles (rain, petals, embers — never covering eyes)
                 overlayDraw?.invoke(this, t, ox, oy, drawW, drawH)
             }
         }

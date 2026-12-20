@@ -107,21 +107,26 @@ internal fun fbm(x: Float, y: Float): Float {
 }
 
 @Composable
-internal fun rememberAsciiAnimationTime(speedMultiplier: Float = 1f): Float {
-    var timeSec by remember { mutableFloatStateOf(0f) }
+internal fun rememberAsciiAnimationTimeState(speedMultiplier: Float = 1f): androidx.compose.runtime.FloatState {
+    val timeState = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(speedMultiplier) {
         var lastNs = 0L
         while (true) {
             withFrameNanos { ns ->
                 if (lastNs != 0L) {
                     val dt = ((ns - lastNs) / 1_000_000_000f).coerceIn(0f, 0.08f)
-                    timeSec += dt * speedMultiplier
+                    timeState.floatValue += dt * speedMultiplier
                 }
                 lastNs = ns
             }
         }
     }
-    return timeSec
+    return timeState
+}
+
+@Composable
+internal fun rememberAsciiAnimationTime(speedMultiplier: Float = 1f): Float {
+    return rememberAsciiAnimationTimeState(speedMultiplier).floatValue
 }
 
 internal class AsciiCanvasBuffer(val w: Int, val h: Int) {

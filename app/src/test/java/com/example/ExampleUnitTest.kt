@@ -129,12 +129,21 @@ class ExampleUnitTest {
         assertFalse(byId.getValue("mistral").isFreeTier)
 
         assertTrue(byId.getValue("nvidia_nim").availableModelsCsv.contains("deepseek-ai/deepseek-v4.1-flash"))
+        assertTrue(byId.getValue("nvidia_nim").availableModelsCsv.contains("nvidia/nemotron-3.5-super-vl-120b-a12b"))
+        assertTrue(byId.getValue("nvidia_nim").availableModelsCsv.contains("nvidia/nemotron-3.5-lightning-30b-a3b"))
+        assertFalse(byId.getValue("nvidia_nim").availableModelsCsv.split(",").contains("nvidia/nemotron-3.5-super"))
+        assertFalse(byId.getValue("nvidia_nim").availableModelsCsv.split(",").contains("nvidia/nemotron-3.5-lightning"))
+        assertFalse(byId.getValue("nvidia_nim").availableModelsCsv.split(",").contains("nvidia/nemotron-3.5-bolt"))
         assertTrue(byId.getValue("ollama").availableModelsCsv.contains("qwen3.5:9b"))
 
         // Verify retired-model migration filter strips dead IDs from saved DB rows
         assertTrue(RepoProviderSyncService.isRetiredModel("deepseek", "deepseek-chat"))
         assertTrue(RepoProviderSyncService.isRetiredModel("mistral", "codestral-latest"))
         assertTrue(RepoProviderSyncService.isRetiredModel("cerebras", "llama-3.3-70b"))
+        assertTrue(RepoProviderSyncService.isRetiredModel("nvidia_nim", "nvidia/nemotron-3.5-super"))
+        assertTrue(RepoProviderSyncService.isRetiredModel("nvidia_nim", "nvidia/nemotron-3.5-lightning"))
+        assertFalse(RepoProviderSyncService.isRetiredModel("nvidia_nim", "nvidia/nemotron-3.5-super-vl-120b-a12b"))
+        assertFalse(RepoProviderSyncService.isRetiredModel("nvidia_nim", "nvidia/nemotron-3.5-lightning-30b-a3b"))
         assertFalse(RepoProviderSyncService.isRetiredModel("groq", "llama-3.3-70b-versatile"))
         assertEquals(
             "gpt-oss-120b,qwen-3.8-27b",

@@ -64,14 +64,14 @@ fun RiceAnimatedWidget(
     val isScenic = widgetId == RiceWidgetId.LAKESIDE_ASCII
     val fullBleed = isPortrait || isMythic || isScenic
     val heightDp = when {
-        isPortrait && compactPreview -> 206.dp
-        isPortrait -> 320.dp
+        isPortrait && compactPreview -> 188.dp
+        isPortrait -> 268.dp
         widgetId == RiceWidgetId.MYTHIC_WAVES && compactPreview -> 184.dp
-        widgetId == RiceWidgetId.MYTHIC_WAVES -> 304.dp
+        widgetId == RiceWidgetId.MYTHIC_WAVES -> 296.dp
         isMythic && compactPreview -> 168.dp
-        isMythic -> 284.dp
+        isMythic -> 268.dp
         isScenic && compactPreview -> 146.dp
-        isScenic -> 248.dp
+        isScenic -> 244.dp
         compactPreview -> 84.dp
         else -> 98.dp
     }

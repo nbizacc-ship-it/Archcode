@@ -50,9 +50,9 @@ enum class RiceWidgetId(
     val subtitle: String,
     val category: String
 ) {
-    PORTRAIT_REZE_DAISY("portrait_reze_daisy", "Reze · Daisy Rain", "212×132 (~28K ch) animated rain, blink & petals", "Portraits"),
-    PORTRAIT_REZE_BUN("portrait_reze_bun", "Reze · Nocturne", "180×150 (~27K cell) halo, blink & choker spark", "Portraits"),
-    PORTRAIT_ELLEN_RED("portrait_ellen_red", "Ellen · Crimson", "186×146 (~27K ch) ruby flares, slash & embers", "Portraits"),
+    PORTRAIT_REZE_DAISY("portrait_reze_daisy", "Reze · Daisy Rain", "212×132 (~28K ch) soft rain, sway & petals", "Portraits"),
+    PORTRAIT_REZE_BUN("portrait_reze_bun", "Reze · Nocturne", "180×150 (~27K cell) halo arcs, sway & motes", "Portraits"),
+    PORTRAIT_ELLEN_RED("portrait_ellen_red", "Ellen · Crimson", "186×146 (~27K ch) crimson sheen, sway & embers", "Portraits"),
     MYTHIC_SATURN("mythic_saturn", "Saturn Phosphor", "Tilted glowing ring planet & Cassini shadow gap", "Mythic ASCII"),
     MYTHIC_WAVES("mythic_waves", "Surf Waves + Code", "Diagonal luminous ASCII surf & live waves.py", "Mythic ASCII"),
     MYTHIC_KOI("mythic_koi", "Phosphor Koi", "Glowing white, gold & crimson swimming koi school", "Mythic ASCII"),
