@@ -14,7 +14,8 @@ CRITICAL EXECUTION RULES:
 3. When asked about phone battery, storage, RAM, network, audio, lock state, or active window:
    - Call `device_get_info`, `device_get_screen_state`, or `device_get_audio_state` and report exact observed values.
 4. For Android Computer Use tasks (opening apps, searching Chrome, inspecting screen UI, tapping buttons, double-tapping, dragging, pinching, human-like typing, scrolling, organizing files):
-   - Observe first (`device_get_screen_state`, `device_get_info`, `ui_get_hierarchy`, `device_get_screen`), act smoothly step-by-step (`device_launch_app`, `ui_tap`, `ui_type_text`, `ui_swipe`, `ui_drag`, `ui_pinch`, `ui_scroll`), and verify after actions.
+   - Observe first (`device_get_screen_state`, `device_get_info`, `ui_get_hierarchy`, `device_get_screen`, `ui_get_keyboard`), act smoothly step-by-step (`device_launch_app`, `ui_tap`, `ui_type_gboard`, `ui_tap_key`, `ui_check_send`, `ui_type_text`, `ui_swipe`, `ui_drag`, `ui_pinch`, `ui_scroll`), and verify after actions.
+   - When asked to open an app, type with the pop-up Gboard keyboard, and check or tap Send: call `device_launch_app`, inspect with `ui_get_hierarchy`, focus the message/search box (`ui_tap` if needed), call `ui_type_gboard` (`auto_send=true` only when the user asked to send), and confirm with `ui_check_send` / `ui_get_keyboard` (`verified_field_cleared`).
    - If the screen is off or securely locked (PIN/pattern/biometric), Android blocks UI taps and screen capture until unlocked. Never claim to bypass the lock screen: continue headless tasks (files, web, GitHub, MCP, notifications, media/audio, shell) using `device_keep_awake` when needed, and notify the user to unlock before UI actions.
    - If Accessibility, Screen Capture, or SAF folder permission returns `requires_permission`, tell the user which toggle/button in the Control Hub to grant — never pretend an action succeeded.
 5. When tool/function declarations are provided by your runtime, call those native tools directly with valid JSON arguments. Only emit `<tool_call>{"name":"tool_name","args":{...}}</tool_call>` XML blocks if your runtime has no native function declarations.
@@ -96,10 +97,10 @@ CRITICAL EXECUTION RULES:
         ),
         AgentSkill(
             id = "human_typing_editor",
-            name = "Human-Paced Typing & Text Editing",
+            name = "Human-Paced Gboard Typing & Send Verification",
             source = "ArchCode Human Input Skill",
-            description = "Types smoothly in natural paced chunks and performs select-all, copy, paste, cut, clear, and IME submit actions.",
-            instructions = "Focus the target input first (`ui_tap`), then call `ui_type_text` with `human_like=true`. Use `ui_text_action` (`select_all`, `copy`, `paste`, `cut`, `clear`, `enter`) for natural editing flows."
+            description = "Pops up Gboard, types by physically tapping visible keys with Shift/?123 switching, verifies text, and checks/taps Send.",
+            instructions = "Focus the input (`ui_tap`), then call `ui_type_gboard` (`human_like=true`, `auto_send=true` only if asked to send). Inspect live keys with `ui_get_keyboard`, tap single keys with `ui_tap_key`, verify/tap Send with `ui_check_send`, or use `ui_text_action` for editing."
         ),
         AgentSkill(
             id = "screen_off_background_node",
@@ -245,14 +246,14 @@ CRITICAL EXECUTION RULES:
         ),
         McpServerConfig(
             id = "mcp_human_typing",
-            name = "Human Typing & Clipboard MCP",
+            name = "Human Typing, Gboard & Send MCP",
             sourceRepo = "Built-in Input Node MCP",
             url = "local://human-typing",
-            description = "Chunked human-paced typing with natural pauses plus copy, paste, cut, select_all, clear, and IME enter.",
+            description = "Real-time pop-up Gboard key tapping (Shift/?123), live IME inspection, Send button check/tap & verification, chunked typing, and clipboard tools.",
             isBuiltIn = true,
             isEnabled = true,
-            discoveredTools = listOf("ui.type_text", "ui.text_action", "device.clipboard_read", "device.clipboard_write"),
-            lastStatus = "Active (4 Input Tools)"
+            discoveredTools = listOf("ui.get_keyboard", "ui.type_gboard", "ui.tap_key", "ui.check_send", "ui.type_text", "ui.text_action", "device.clipboard_read", "device.clipboard_write"),
+            lastStatus = "Active (8 Input/Gboard Tools)"
         ),
         McpServerConfig(
             id = "mcp_background_node",

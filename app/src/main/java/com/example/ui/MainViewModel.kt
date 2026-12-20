@@ -212,6 +212,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _activeSessionId.value = firstId
             }
             loadRepo("alishahryar1", "free-claude-code")
+            if (proxyState.value.status != ProxyStatus.RUNNING) {
+                startInProcessFallback(riceConfig.value.proxyPort)
+            }
         }
         viewModelScope.launch {
             AgentRepository.workspaceVersion.collect {

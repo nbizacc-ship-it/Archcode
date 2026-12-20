@@ -144,9 +144,11 @@ class AppAndBrowserController(
         if (directIntent != null) {
             directIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             appContext.startActivity(directIntent)
+            val confirmed = waitForForegroundPackage(raw)
             return@withContext JSONObject().apply {
                 put("ok", true)
                 put("launched_package", raw)
+                put("foreground_confirmed", confirmed)
             }.toString(2)
         }
 
@@ -183,12 +185,26 @@ class AppAndBrowserController(
             }
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         appContext.startActivity(launch)
+        val confirmed = waitForForegroundPackage(pkg)
 
         JSONObject().apply {
             put("ok", true)
             put("launched_label", label)
             put("launched_package", pkg)
+            put("foreground_confirmed", confirmed)
         }.toString(2)
+    }
+
+    private suspend fun waitForForegroundPackage(expectedPkg: String, maxWaitMs: Long = 1800L): Boolean {
+        if (ArchCodeAccessibilityService.instance == null) return false
+        var elapsed = 0L
+        while (elapsed < maxWaitMs) {
+            val active = ArchCodeAccessibilityService.runtimeState.value.activePackage
+            if (active.equals(expectedPkg, ignoreCase = true)) return true
+            delay(120)
+            elapsed += 120
+        }
+        return ArchCodeAccessibilityService.runtimeState.value.activePackage.equals(expectedPkg, ignoreCase = true)
     }
 
     fun openUrl(rawUrl: String): String {

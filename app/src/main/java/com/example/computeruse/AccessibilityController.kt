@@ -61,7 +61,7 @@ object AccessibilityController {
             val (svc, err) = requireServiceOrErrorJson()
             if (svc == null) return@withContext err!!
 
-            val root = svc.rootOrWindowRoot()
+            val root = ImeKeyboardController.appRootNode(svc)
                 ?: return@withContext JSONObject()
                     .put("ok", false)
                     .put("error", "No active window root available from AccessibilityService.")
@@ -117,9 +117,16 @@ object AccessibilityController {
 
             traverse(root, 0)
 
+            val imeWin = ImeKeyboardController.findImeWindow(svc)
+            val sendCandidates = ImeKeyboardController.findSendButtonCandidates(root)
             JSONObject().apply {
                 put("ok", true)
                 put("package", root.packageName?.toString().orEmpty())
+                put("ime_visible", imeWin != null)
+                if (imeWin != null) {
+                    put("ime_package", imeWin.root?.packageName?.toString().orEmpty())
+                }
+                put("send_button_count", sendCandidates.count { it.enabled })
                 put("element_count", elements.length())
                 put("elements", elements)
             }.toString(2)
@@ -296,17 +303,33 @@ object AccessibilityController {
         }
 
         var submitOk = false
-        if (setOk && submit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            delay(85)
-            submitOk = targetNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        var sendMethod = "none"
+        var sendButtonFound = false
+        var fieldCleared = false
+        if (setOk) {
+            delay(160)
+            val check = JSONObject(ImeKeyboardController.checkAndMaybeSend(autoTap = submit))
+            sendButtonFound = check.optBoolean("send_button_found", false)
+            if (submit) {
+                submitOk = check.optBoolean("sent", false)
+                sendMethod = check.optString("send_method", "none")
+                fieldCleared = check.optBoolean("verified_field_cleared", false)
+            }
         }
 
+        val imeWin = ImeKeyboardController.findImeWindow(svc)
         JSONObject().apply {
             put("ok", setOk)
             put("typed_length", text.length)
             put("typing_steps", plan.size)
             put("human_like", humanLike)
+            put("ime_visible", imeWin != null)
+            put("send_button_found", sendButtonFound)
             put("submitted", submitOk)
+            if (submit) {
+                put("send_method", sendMethod)
+                put("verified_field_cleared", fieldCleared)
+            }
             put("target_class", targetNode.className?.toString()?.substringAfterLast('.').orEmpty())
         }.toString(2)
     }

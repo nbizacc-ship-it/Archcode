@@ -93,7 +93,7 @@ class RicePreferencesRepository(private val context: Context) {
         context.riceDataStore.edit { prefs ->
             val current = RiceConfig(
                 presetId = prefs[Keys.PRESET_ID] ?: "catppuccin_mocha",
-                activeWidgetId = prefs[Keys.ACTIVE_WIDGET_ID] ?: RiceWidgetId.CRAB_MASCOT.id,
+                activeWidgetId = prefs[Keys.ACTIVE_WIDGET_ID] ?: RiceWidgetId.MYTHIC_SATURN.id,
                 showWidgetDock = prefs[Keys.SHOW_WIDGET_DOCK] ?: true,
                 backgroundHex = prefs[Keys.BG_HEX] ?: "#11111B",
                 surfaceHex = prefs[Keys.SURFACE_HEX] ?: "#181825",

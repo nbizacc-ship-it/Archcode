@@ -601,6 +601,55 @@ object ComputerUseToolRegistry {
                 ToolParamSpec("body", "string", "Draft message body", required = true)
             ),
             riskLevel = ToolRiskLevel.CONSEQUENTIAL
+        ),
+
+        // --- Live Gboard / IME Keyboard & Send Verification (4 tools) ---
+        RegisteredToolSpec(
+            canonicalName = "ui.get_keyboard",
+            wireName = "ui_get_keyboard",
+            category = "UI Control",
+            description = "Inspects the live pop-up Gboard/IME keyboard window: visibility, package, bounds, exposed keys, bottom-right Send/action key, and active app Send buttons.",
+            permissionReq = ToolPermissionReq.ACCESSIBILITY
+        ),
+        RegisteredToolSpec(
+            canonicalName = "ui.type_gboard",
+            wireName = "ui_type_gboard",
+            category = "UI Control",
+            description = "Focuses an app's input field, waits for the pop-up Gboard keyboard to open, types text in real time by physically tapping Gboard keys (with Shift/?123 layer switching), verifies the landed text, and checks or taps Send.",
+            params = listOf(
+                ToolParamSpec("text", "string", "Message or search text to type via Gboard", required = true),
+                ToolParamSpec("target_hint", "string", "Optional hint/label of the input field to focus"),
+                ToolParamSpec("view_id", "string", "Optional view_id of the input field"),
+                ToolParamSpec("clear_first", "boolean", "Clear existing text before typing (default true)"),
+                ToolParamSpec("auto_send", "boolean", "After typing, check and tap the enabled Send button or Gboard action key (default false)"),
+                ToolParamSpec("human_like", "boolean", "Use natural human pacing between key taps (default true)")
+            ),
+            riskLevel = ToolRiskLevel.UI_ACTION,
+            permissionReq = ToolPermissionReq.ACCESSIBILITY,
+            timeoutMs = 30_000L
+        ),
+        RegisteredToolSpec(
+            canonicalName = "ui.tap_key",
+            wireName = "ui_tap_key",
+            category = "UI Control",
+            description = "Physically taps a single key on the visible pop-up Gboard/IME keyboard (e.g. 'send', 'enter', 'search', 'go', 'done', 'space', 'backspace', 'shift', 'symbols', 'a').",
+            params = listOf(
+                ToolParamSpec("key", "string", "Key label or name to tap on Gboard", required = true)
+            ),
+            riskLevel = ToolRiskLevel.UI_ACTION,
+            permissionReq = ToolPermissionReq.ACCESSIBILITY
+        ),
+        RegisteredToolSpec(
+            canonicalName = "ui.check_send",
+            wireName = "ui_check_send",
+            category = "UI Control",
+            description = "Checks whether an enabled Send/Submit/Post button exists in the active app or on Gboard's bottom-right action key. Set tap=true to click it and verify whether the input field cleared.",
+            params = listOf(
+                ToolParamSpec("tap", "boolean", "Set true to tap the detected Send button / action key (default false)"),
+                ToolParamSpec("query", "string", "Optional custom button label to prioritize (e.g. 'Post', 'Reply', 'Search')")
+            ),
+            riskLevel = ToolRiskLevel.UI_ACTION,
+            permissionReq = ToolPermissionReq.ACCESSIBILITY
         )
     )
 

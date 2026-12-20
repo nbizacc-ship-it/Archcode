@@ -8,6 +8,7 @@ import com.example.computeruse.SafetyPolicyManager
 import com.example.data.local.DefaultRepoSeed
 import com.example.data.preferences.RiceConfig
 import com.example.data.preferences.RiceWidgetId
+import com.example.ui.widgets.PortraitAsciiLoader
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -31,13 +32,32 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `forty-seven preloaded animated widgets are registered`() {
-        assertEquals(47, RiceWidgetId.entries.size)
-        assertEquals(12, RiceWidgetId.entries.count { it.category == "Ultra ASCII" })
-        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.CRAB_MASCOT })
-        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.LIVE_CODE })
-        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.DONUT_3D })
-        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.MANDELBROT_ZOOM })
+    fun `seventeen curated mythic and portrait ascii widgets are registered and decode cleanly`() {
+        assertEquals(17, RiceWidgetId.entries.size)
+        assertEquals(3, RiceWidgetId.entries.count { it.category == "Portraits" })
+        assertEquals(9, RiceWidgetId.entries.count { it.category == "Mythic ASCII" })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.MYTHIC_SATURN })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.MYTHIC_WAVES })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.MYTHIC_KOI })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.PORTRAIT_REZE_DAISY })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.PORTRAIT_REZE_BUN })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.PORTRAIT_ELLEN_RED })
+        assertEquals(RiceWidgetId.MYTHIC_SATURN, RiceWidgetId.fromId("crab_mascot"))
+        assertEquals(RiceWidgetId.MYTHIC_SATURN, RiceWidgetId.fromId("mandelbrot_zoom"))
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val expected = listOf(
+            "reze_daisy.aart" to Pair(116, 68),
+            "reze_bun.aart" to Pair(98, 76),
+            "ellen_red.aart" to Pair(100, 74)
+        )
+        expected.forEach { (name, dims) ->
+            val bytes = context.assets.open("ascii/$name").use { it.readBytes() }
+            val frame = PortraitAsciiLoader.decode(bytes)
+            assertEquals("Width mismatch for $name", dims.first, frame.w)
+            assertEquals("Height mismatch for $name", dims.second, frame.h)
+            assertTrue("Expected visible glyphs in $name", frame.chars.count { it != ' ' } > 1000)
+        }
     }
 
     @Test

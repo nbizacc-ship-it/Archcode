@@ -8,6 +8,8 @@ import com.example.agent.AgentToolExecutor
 import com.example.computeruse.ComputerUseEngine
 import com.example.computeruse.ComputerUseToolRegistry
 import com.example.computeruse.HumanGestureMath
+import com.example.computeruse.ImeKeyboardMath
+import com.example.computeruse.KeyboardLayer
 import com.example.computeruse.TerminalExecutionEngine
 import com.example.computeruse.ToolRiskLevel
 import com.example.data.local.DefaultRepoSeed
@@ -26,20 +28,27 @@ import org.junit.Test
 
 class ExampleUnitTest {
     @Test
-    fun preloadedAnimatedWidgetsIncludeCrabLiveCodeLakesideAndNewAsciiArtPack() {
-        assertEquals(47, RiceWidgetId.entries.size)
-        assertEquals(12, RiceWidgetId.entries.count { it.category == "Ultra ASCII" })
-        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.CRAB_MASCOT })
-        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.LIVE_CODE })
+    fun preloadedAnimatedWidgetsIncludeOnlyCuratedRichArtPack() {
+        assertEquals(17, RiceWidgetId.entries.size)
+        assertEquals(3, RiceWidgetId.entries.count { it.category == "Portraits" })
+        assertEquals(9, RiceWidgetId.entries.count { it.category == "Mythic ASCII" })
+        assertEquals(RiceWidgetId.MYTHIC_SATURN, RiceWidgetId.fromId("crab_mascot"))
+        assertEquals(RiceWidgetId.MYTHIC_SATURN, RiceWidgetId.fromId("mandelbrot_zoom"))
+        assertEquals(RiceWidgetId.MYTHIC_SATURN, RiceWidgetId.fromId("cyber_city_skyline"))
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.PORTRAIT_REZE_DAISY })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.PORTRAIT_REZE_BUN })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.PORTRAIT_ELLEN_RED })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.MYTHIC_SATURN })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.MYTHIC_WAVES })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.MYTHIC_KOI })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.MYTHIC_TORII_MOON })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.MYTHIC_PHOENIX_ASH })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.MYTHIC_DRAGON_COIL })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.MYTHIC_KATANA_SLASH })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.MYTHIC_JELLYFISH })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.MYTHIC_SWORD_SHRINE })
         assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.LAKESIDE_ASCII })
-        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.DONUT_3D })
-        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.ASCIIQUARIUM })
-        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.BLACK_HOLE })
-        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.NYAN_PULSE })
-        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.MANDELBROT_ZOOM })
-        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.LORENZ_ATTRACTOR })
-        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.RAYMARCH_SPHERE })
-        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.CYBER_CITY_SKYLINE })
+        assertTrue(RiceWidgetId.entries.any { it == RiceWidgetId.LIVE_CODE })
     }
 
     @Test
@@ -185,6 +194,50 @@ class ExampleUnitTest {
         assertEquals(ToolRiskLevel.SAFE_READ, ComputerUseToolRegistry.findSpec("device.get_screen_state")!!.riskLevel)
         assertEquals(ToolRiskLevel.SAFE_READ, ComputerUseToolRegistry.findSpec("device.get_audio_state")!!.riskLevel)
         assertEquals(ToolRiskLevel.UI_ACTION, ComputerUseToolRegistry.findSpec("ui.drag")!!.riskLevel)
+    }
+
+    @Test
+    fun gboardImeKeyAndSendScoringWorkAsExpected() {
+        val gboardTools = listOf("ui.get_keyboard", "ui.type_gboard", "ui.tap_key", "ui.check_send")
+        gboardTools.forEach { name ->
+            val spec = ComputerUseToolRegistry.findSpec(name)
+            assertNotNull("Missing spec for $name", spec)
+            assertTrue(spec!!.wireName.matches(Regex("^[a-zA-Z0-9_-]+$")))
+        }
+        assertEquals(ToolRiskLevel.SAFE_READ, ComputerUseToolRegistry.findSpec("ui.get_keyboard")!!.riskLevel)
+        assertEquals(ToolRiskLevel.UI_ACTION, ComputerUseToolRegistry.findSpec("ui.type_gboard")!!.riskLevel)
+        assertEquals(ToolRiskLevel.UI_ACTION, ComputerUseToolRegistry.findSpec("ui.check_send")!!.riskLevel)
+
+        assertTrue(ImeKeyboardMath.isImePackage("com.google.android.inputmethod.latin"))
+        assertTrue(ImeKeyboardMath.isImePackage("com.samsung.android.honeyboard"))
+        assertFalse(ImeKeyboardMath.isImePackage("com.whatsapp"))
+
+        assertEquals(KeyboardLayer.LOWER, ImeKeyboardMath.classifyKeyboardLayer('a'))
+        assertEquals(KeyboardLayer.UPPER, ImeKeyboardMath.classifyKeyboardLayer('A'))
+        assertEquals(KeyboardLayer.SYMBOLS, ImeKeyboardMath.classifyKeyboardLayer('5'))
+        assertEquals(KeyboardLayer.MORE_SYMBOLS, ImeKeyboardMath.classifyKeyboardLayer('{'))
+
+        assertTrue(ImeKeyboardMath.resolveKeyLabelCandidates(' ').contains("space"))
+        assertTrue(ImeKeyboardMath.resolveKeyLabelCandidates('.').contains("period"))
+        assertTrue(ImeKeyboardMath.isKeyboardActionSendLabel("Send"))
+        assertTrue(ImeKeyboardMath.isKeyboardActionSendLabel("Search"))
+        assertFalse(ImeKeyboardMath.isKeyboardActionSendLabel("Resend"))
+
+        val realSend = ImeKeyboardMath.scoreSendButtonCandidate(
+            text = "", contentDesc = "Send", viewId = "com.whatsapp:id/send",
+            className = "ImageButton", isEditable = false, isClickable = true
+        )
+        val editBox = ImeKeyboardMath.scoreSendButtonCandidate(
+            text = "Send hello", contentDesc = "", viewId = "com.whatsapp:id/entry",
+            className = "EditText", isEditable = true, isClickable = true
+        )
+        val falsePositive = ImeKeyboardMath.scoreSendButtonCandidate(
+            text = "Send money", contentDesc = "Send money", viewId = "pay_btn",
+            className = "Button", isEditable = false, isClickable = true
+        )
+        assertTrue("Expected high score for real send button, got $realSend", realSend >= 150)
+        assertEquals(0, editBox)
+        assertEquals(0, falsePositive)
     }
 
     @Test

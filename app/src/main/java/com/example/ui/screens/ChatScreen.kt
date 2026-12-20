@@ -115,7 +115,9 @@ fun ChatScreen(
     openCodeState: OpenCodeRuntimeState = OpenCodeRuntimeState(),
     onSelectRuntimeMode: (RuntimeMode) -> Unit = {},
     onResolveOpenCodePermission: (OpenCodePermissionReply) -> Unit = {},
-    onOpenAgentHub: () -> Unit = {}
+    onOpenAgentHub: () -> Unit = {},
+    accessibilityReady: Boolean = true,
+    onEnableAccessibility: () -> Unit = {}
 ) {
     val tokens = LocalRiceTokens.current
     val shape = RoundedCornerShape(tokens.cornerRadius)
@@ -301,6 +303,49 @@ fun ChatScreen(
             }
         }
 
+        var hideAccBanner by remember { mutableStateOf(false) }
+        if (!accessibilityReady && !hideAccBanner) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 3.dp)
+                    .clip(shape)
+                    .background(tokens.statusAmber.copy(alpha = 0.14f))
+                    .border(1.dp, tokens.statusAmber.copy(alpha = 0.65f), shape)
+                    .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Enable Accessibility for live taps, Gboard & Send",
+                    fontFamily = tokens.codeFont,
+                    fontSize = 10.5.sp,
+                    color = tokens.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = onEnableAccessibility,
+                    modifier = Modifier.testTag("chat_enable_accessibility_button")
+                ) {
+                    Text(
+                        text = "ENABLE",
+                        fontFamily = tokens.codeFont,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.statusAmber
+                    )
+                }
+                IconButton(
+                    onClick = { hideAccBanner = true },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Dismiss setup notice", tint = tokens.textMuted, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+
         // Messages List or Empty State
         if (messages.isEmpty() && !isStreaming) {
             Box(
@@ -329,20 +374,46 @@ fun ChatScreen(
                     )
                     Text(
                         text = if (openCodeState.runtimeMode != RuntimeMode.LEGACY_ARCHCODE) {
-                            "Engine: ${openCodeState.runtimeMode.label} (${openCodeState.status.label}). Workspace files created in Documents/ArchCode appear live at /preview/."
+                            "Engine: ${openCodeState.runtimeMode.label} (${openCodeState.status.label}). Workspace files appear live at /preview/."
                         } else {
-                            "Chat natively through your local proxy or switch to OpenCode V2 engine anytime. Attach any file from GitHub Repos for instant code context."
+                            "Ready on your phone — zero tweaking needed. Ask me to open apps, type with Gboard, check Send, check battery, or build live web apps."
                         },
                         fontFamily = tokens.uiFont,
                         fontSize = 13.sp,
                         color = tokens.textMuted
                     )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val quickPrompts = listOf(
+                            "Battery & storage" to "Check my phone battery, storage, RAM, and screen state",
+                            "Open Chrome" to "Open Chrome and tell me what is on screen",
+                            "Gboard demo" to "Open a note app, pop up Gboard, type Hello from ArchCode, and check Send"
+                        )
+                        quickPrompts.forEach { (label, prompt) ->
+                            Text(
+                                text = label,
+                                fontFamily = tokens.codeFont,
+                                fontSize = 11.sp,
+                                color = tokens.accent,
+                                modifier = Modifier
+                                    .clip(shape)
+                                    .background(tokens.accent.copy(alpha = 0.12f))
+                                    .border(1.dp, tokens.accent.copy(alpha = 0.45f), shape)
+                                    .clickable { onSendMessage(prompt) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = onOpenProxy) {
-                            Text("Configure Provider Keys", fontFamily = tokens.codeFont, fontSize = 11.5.sp)
+                            Text("Provider Keys", fontFamily = tokens.codeFont, fontSize = 11.5.sp)
                         }
                         TextButton(onClick = onOpenRepos) {
-                            Text("Browse GitHub Repo", fontFamily = tokens.codeFont, fontSize = 11.5.sp)
+                            Text("GitHub Repos", fontFamily = tokens.codeFont, fontSize = 11.5.sp)
                         }
                     }
                 }

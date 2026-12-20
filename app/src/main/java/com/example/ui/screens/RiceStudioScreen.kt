@@ -137,7 +137,7 @@ fun RiceStudioScreen(
                             color = tokens.textPrimary
                         )
                         Text(
-                            text = "Claude Crab, Lakeside ASCII, 3D Donut, Asciiquarium, Fireplace + 30 more",
+                            text = "Mythic phosphor ASCII, portrait shaders, Lakeside & live telemetry",
                             fontFamily = tokens.uiFont,
                             fontSize = 11.5.sp,
                             color = tokens.textMuted

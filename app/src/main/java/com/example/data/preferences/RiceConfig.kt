@@ -50,56 +50,26 @@ enum class RiceWidgetId(
     val subtitle: String,
     val category: String
 ) {
-    CRAB_MASCOT("crab_mascot", "Claude Crab", "Animated scuttle, blink & code claws", "Mascot"),
+    PORTRAIT_REZE_DAISY("portrait_reze_daisy", "Reze · Daisy Rain", "116×68 RGB detail portrait with rain & sparkles", "Portraits"),
+    PORTRAIT_REZE_BUN("portrait_reze_bun", "Reze · Nocturne", "98×76 RGB silhouette floating on OLED black", "Portraits"),
+    PORTRAIT_ELLEN_RED("portrait_ellen_red", "Ellen · Crimson", "100×74 RGB portrait with rising ruby embers", "Portraits"),
+    MYTHIC_SATURN("mythic_saturn", "Saturn Phosphor", "Tilted glowing ring planet & Cassini shadow gap", "Mythic ASCII"),
+    MYTHIC_WAVES("mythic_waves", "Surf Waves + Code", "Diagonal luminous ASCII surf & live waves.py", "Mythic ASCII"),
+    MYTHIC_KOI("mythic_koi", "Phosphor Koi", "Glowing white, gold & crimson swimming koi school", "Mythic ASCII"),
+    MYTHIC_TORII_MOON("mythic_torii_moon", "Blood Moon Torii", "Shrine gate silhouette, crimson moon & petals", "Mythic ASCII"),
+    MYTHIC_PHOENIX_ASH("mythic_phoenix_ash", "Phoenix Ash", "Sweeping solar-fire wings & rising embers", "Mythic ASCII"),
+    MYTHIC_DRAGON_COIL("mythic_dragon_coil", "Celestial Dragon", "Jade-gold eastern dragon weaving through mist", "Mythic ASCII"),
+    MYTHIC_KATANA_SLASH("mythic_katana_slash", "Katana Crescent", "Diagonal iaijutsu blade arc cutting rain", "Mythic ASCII"),
+    MYTHIC_JELLYFISH("mythic_jellyfish", "Abyssal Medusa", "Bioluminescent pulsing bell & glowing ribbons", "Mythic ASCII"),
+    MYTHIC_SWORD_SHRINE("mythic_sword_shrine", "Coiled Blade", "Planted greatsword inside roaring bonfire ash", "Mythic ASCII"),
     LAKESIDE_ASCII("lakeside_ascii", "Lakeside ASCII", "Seasonal willow swing, lake & live code", "Scenic"),
-    DONUT_3D("donut_3d", "3D ASCII Donut", "Spinning toroidal luminance shader", "ASCII"),
-    ASCIIQUARIUM("asciiquarium", "Asciiquarium", "Swimming fish, seaweed & rising bubbles", "ASCII"),
-    COZY_FIREPLACE("cozy_fireplace", "Cozy Fireplace", "Crackling terminal logs & embers", "ASCII"),
-    BONSAI_GROW("bonsai_grow", "Bonsai Tree", "Growing zen cbonsai canopy", "ASCII"),
-    NEON_PIPES("neon_pipes", "Neon Pipes", "Multi-colored box-drawing screensaver", "ASCII"),
-    CYBER_RAIN("cyber_rain", "Cyber Rain", "Cascading katakana & hex glyph streams", "ASCII"),
-    STARFIELD_WARP("starfield_warp", "Starfield Warp", "Hyperspace parallax starfield tunnel", "ASCII"),
-    SOLAR_ORBIT("solar_orbit", "Solar Orbit", "Multi-body orbital mechanics in TTY", "ASCII"),
-    COFFEE_STEAM("coffee_steam", "Espresso Steam", "Steaming terminal mug & aroma waves", "ASCII"),
-    CAT_NAP("cat_nap", "Neko Cat Nap", "Purring ASCII cat & animated tail", "Mascot"),
-    GALAXY_DNA("galaxy_dna", "DNA Double Helix", "Rotating base-pair terminal strand", "ASCII"),
-    RADAR_SWEEP("radar_sweep", "Sonar Radar", "Spinning 360-degree radar sweep & blips", "ASCII"),
-    ROCKET_LAUNCH("rocket_launch", "Rocket Ignition", "Launching ASCII shuttle & thrust plume", "ASCII"),
-    OCEAN_WAVES("ocean_waves", "Ocean Waves", "Rolling sinusoidal surf & seafoam", "Scenic"),
-    CAMPFIRE_NIGHT("campfire_night", "Midnight Camp", "Pine silhouettes, stars & campfire glow", "Scenic"),
-    SNOW_GLOBE("snow_globe", "Alpine Snowglobe", "Drifting winter flakes over twin peaks", "Scenic"),
-    LIGHTNING_STORM("lightning_storm", "Thunder Nimbus", "Storm clouds with periodic lightning flashes", "Scenic"),
-    VU_SPECTRUM("vu_spectrum", "CAVA Spectrum", "28-band animated block audio visualizer", "Metrics"),
-    HEARTBEAT_ECG("heartbeat_ecg", "Heartbeat ECG", "Live medical pulse waveform monitor", "Metrics"),
-    DIGITAL_SAKURA("digital_sakura", "Kyoto Sakura", "Drifting spring cherry blossom petals", "Scenic"),
-    BLACK_HOLE("black_hole", "Black Hole", "Spinning accretion disk & event horizon", "ASCII"),
-    NYAN_PULSE("nyan_pulse", "Nyan Terminal", "Bouncing ASCII pop-tart trail", "Mascot"),
     LIVE_CODE("live_code", "Live Code Stream", "Typewriter syntax-highlighted buffer", "Code"),
-    ARCH_FETCH("arch_fetch", "ArchFetch Info", "Neofetch ASCII crest & runtime telemetry", "System"),
-    MATRIX_RAIN("matrix_rain", "Matrix Glyphs", "Cascading terminal hex & katakana rain", "Ambient"),
-    SSE_PULSE("sse_pulse", "SSE Packet Pulse", "Live token heartbeat & stream wave", "Network"),
-    TOKEN_SPARKLINE("token_sparkline", "Token Sparkline", "Throughput curve & ms latency readout", "Metrics"),
-    GIT_HEATMAP("git_heatmap", "Git Heatmap", "Pulsing 7x16 commit activity matrix", "Code"),
-    CRT_OSCILLOSCOPE("crt_oscilloscope", "CRT Oscilloscope", "Dual-sine vector terminal waveform", "Ambient"),
-    PROVIDER_MATRIX("provider_matrix", "Provider Matrix", "Cycling LEDs across free repo providers", "Network"),
+    ARCH_FETCH("arch_fetch", "ArchFetch Info", "Neofetch crest & live phone telemetry", "System"),
     POMODORO_RING("pomodoro_ring", "Focus Timer", "Interactive 25m coding sprint ring", "Utility"),
-    HEX_CLOCK("hex_clock", "Hex Uptime Clock", "Live ISO clock + hex session counter", "System"),
-    ASCII_BANNER("ascii_banner", "TTY Prompt", "Minimal ~/free-claude-code shell banner", "System"),
-    MANDELBROT_ZOOM("mandelbrot_zoom", "Mandelbrot Zoom", "Deep fractal zoom into Seahorse Valley (112×42)", "Ultra ASCII"),
-    JULIA_NEBULA("julia_nebula", "Julia Nebula", "Morphing complex-plane filigree shader (112×42)", "Ultra ASCII"),
-    METABALL_PLASMA("metaball_plasma", "Liquid Metaballs", "6-body implicit chrome blobs (112×42)", "Ultra ASCII"),
-    CYBER_TUNNEL("cyber_tunnel", "Hyper Tunnel", "3D rotating neon warp corridor (112×42)", "Ultra ASCII"),
-    VORONOI_CRYSTAL("voronoi_crystal", "Voronoi Caustics", "Shimmering cellular prism lattice (112×42)", "Ultra ASCII"),
-    LORENZ_ATTRACTOR("lorenz_attractor", "Lorenz Chaos", "3D z-buffered chaotic butterfly orbit (112×42)", "Ultra ASCII"),
-    LISSAJOUS_KNOT("lissajous_knot", "Torus Knot 3D", "Rotating tubular (3,5) ribbon knot (112×42)", "Ultra ASCII"),
-    RAYMARCH_SPHERE("raymarch_sphere", "Chronos Planet", "Raymarched ringed exoplanet & stars (112×42)", "Ultra ASCII"),
-    FIRE_INFERNO("fire_inferno", "Plasma Inferno", "4-octave turbulent fire & embers (112×42)", "Ultra ASCII"),
-    QUANTUM_WAVE("quantum_wave", "Quantum Waves", "3-source coherent interference hologram (112×42)", "Ultra ASCII"),
-    SUPERNOVA_BURST("supernova_burst", "Supernova Core", "Expanding shockwaves & spiral ejecta (112×42)", "Ultra ASCII"),
-    CYBER_CITY_SKYLINE("cyber_city_skyline", "Neo-Tokyo Rain", "Skyline, searchlights, rain & reflection (112×42)", "Ultra ASCII");
+    HEX_CLOCK("hex_clock", "Hex Uptime Clock", "Live ISO clock + hex session counter", "System");
 
     companion object {
-        fun fromId(id: String): RiceWidgetId = entries.firstOrNull { it.id == id } ?: CRAB_MASCOT
+        fun fromId(id: String): RiceWidgetId = entries.firstOrNull { it.id == id } ?: MYTHIC_SATURN
     }
 }
 
@@ -204,7 +174,7 @@ object RicePresets {
 
 data class RiceDotfilesPayload(
     val presetId: String = "catppuccin_mocha",
-    val activeWidgetId: String = RiceWidgetId.CRAB_MASCOT.id,
+    val activeWidgetId: String = RiceWidgetId.MYTHIC_SATURN.id,
     val showWidgetDock: Boolean = true,
     val backgroundHex: String = "#11111B",
     val surfaceHex: String = "#181825",
@@ -231,7 +201,7 @@ data class RiceDotfilesPayload(
 
 data class RiceConfig(
     val presetId: String = "catppuccin_mocha",
-    val activeWidgetId: String = RiceWidgetId.CRAB_MASCOT.id,
+    val activeWidgetId: String = RiceWidgetId.MYTHIC_SATURN.id,
     val showWidgetDock: Boolean = true,
     val backgroundHex: String = "#11111B",
     val surfaceHex: String = "#181825",

@@ -185,12 +185,12 @@ fun ArchCodeApp(vm: MainViewModel = viewModel()) {
 
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route ?: AppRoutes.PROXY
+    val currentRoute = backStackEntry?.destination?.route ?: AppRoutes.CHAT
 
     fun navigateTab(route: String) {
         if (route == currentRoute) return
         navController.navigate(route) {
-            popUpTo(AppRoutes.PROXY) { saveState = true }
+            popUpTo(AppRoutes.CHAT) { saveState = true }
             launchSingleTop = true
             restoreState = true
         }
@@ -293,7 +293,7 @@ fun ArchCodeApp(vm: MainViewModel = viewModel()) {
                     ) {
                         NavHost(
                             navController = navController,
-                            startDestination = AppRoutes.PROXY,
+                            startDestination = AppRoutes.CHAT,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .widthIn(max = 840.dp)
@@ -345,7 +345,12 @@ fun ArchCodeApp(vm: MainViewModel = viewModel()) {
                                     openCodeState = openCodeState,
                                     onSelectRuntimeMode = vm::selectRuntimeMode,
                                     onResolveOpenCodePermission = vm::resolveOpenCodePermission,
-                                    onOpenAgentHub = { navigateTab(AppRoutes.AGENT) }
+                                    onOpenAgentHub = { navigateTab(AppRoutes.AGENT) },
+                                    accessibilityReady = safetyDashboard.accessibilityBound,
+                                    onEnableAccessibility = {
+                                        vm.openAccessibilitySettings()
+                                        showToast("Enable 'ArchCode Computer Use' for live taps, Gboard & Send")
+                                    }
                                 )
                             }
                             composable(AppRoutes.AGENT) {

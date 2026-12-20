@@ -22,6 +22,8 @@ data class AccessibilityRuntimeState(
     val isEnabledInSettings: Boolean = false,
     val activePackage: String = "",
     val activeClassName: String = "",
+    val isImeVisible: Boolean = false,
+    val imePackage: String = "",
     val lastEventAtMs: Long = 0L
 )
 
@@ -132,11 +134,15 @@ class ArchCodeAccessibilityService : AccessibilityService() {
             ?: rootInActiveWindow?.packageName?.toString()
             ?: ""
         val cls = event?.className?.toString().orEmpty()
+        val imeWin = runCatching { ImeKeyboardController.findImeWindow(this) }.getOrNull()
+        val imePkg = imeWin?.root?.packageName?.toString().orEmpty()
         _runtimeState.update {
             it.copy(
                 isServiceBound = true,
-                activePackage = if (pkg.isNotBlank()) pkg else it.activePackage,
+                activePackage = if (pkg.isNotBlank() && !ImeKeyboardMath.isImePackage(pkg)) pkg else it.activePackage,
                 activeClassName = if (cls.isNotBlank()) cls else it.activeClassName,
+                isImeVisible = imeWin != null,
+                imePackage = imePkg,
                 lastEventAtMs = System.currentTimeMillis()
             )
         }

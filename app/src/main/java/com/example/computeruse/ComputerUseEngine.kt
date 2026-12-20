@@ -759,8 +759,9 @@ class ComputerUseEngine(
     companion object {
         val GOOGLE_COMPACT_CORE_TOOLS: Set<String> = setOf(
             "device.get_info", "device.get_screen_state", "device.list_apps", "device.launch_app",
-            "device.get_screen", "ui.get_hierarchy", "ui.tap", "ui.type_text", "ui.scroll",
-            "files.list", "files.read", "files.write", "web.search", "browser.get_page_content"
+            "device.get_screen", "ui.get_hierarchy", "ui.tap", "ui.type_gboard", "ui.check_send",
+            "ui.type_text", "ui.scroll", "files.list", "files.read", "files.write",
+            "web.search", "browser.get_page_content"
         )
 
         fun isPromptTooLongMessage(raw: String): Boolean {

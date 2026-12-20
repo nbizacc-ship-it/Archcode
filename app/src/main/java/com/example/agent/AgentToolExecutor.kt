@@ -16,6 +16,7 @@ import com.example.R
 import com.example.computeruse.AccessibilityController
 import com.example.computeruse.AppAndBrowserController
 import com.example.computeruse.ComputerUseToolRegistry
+import com.example.computeruse.ImeKeyboardController
 import com.example.computeruse.PhoneNodePowerController
 import com.example.computeruse.RegisteredToolSpec
 import com.example.computeruse.SafFileController
@@ -132,7 +133,7 @@ class AgentToolExecutor(
             when (spec.canonicalName) {
                 "ui.tap", "ui.double_tap", "ui.long_press", "ui.scroll", "ui.swipe", "ui.drag", "ui.pinch" ->
                     config.allowComputerUse && ("mcp_human_gestures" in enabledMcpIds || "mcp_computer_use" in enabledMcpIds)
-                "ui.type_text", "ui.text_action" ->
+                "ui.type_text", "ui.text_action", "ui.get_keyboard", "ui.type_gboard", "ui.tap_key", "ui.check_send" ->
                     config.allowComputerUse && ("mcp_human_typing" in enabledMcpIds || "mcp_computer_use" in enabledMcpIds)
                 "ui.get_hierarchy", "ui.find_element", "device.get_screen", "device.capture_screen" ->
                     config.allowComputerUse && ("mcp_screen_vision" in enabledMcpIds || "mcp_computer_use" in enabledMcpIds)
@@ -396,6 +397,20 @@ class AgentToolExecutor(
                 clearFirst = args.optBoolean("clear_first", true),
                 submit = args.optBoolean("submit", false),
                 humanLike = args.optBoolean("human_like", true)
+            )
+            "ui.get_keyboard" -> ImeKeyboardController.getKeyboardState()
+            "ui.type_gboard" -> ImeKeyboardController.typeViaGboard(
+                text = args.optString("text", ""),
+                targetHint = args.optString("target_hint", ""),
+                viewId = args.optString("view_id", ""),
+                clearFirst = args.optBoolean("clear_first", true),
+                autoSend = args.optBoolean("auto_send", false),
+                humanLike = args.optBoolean("human_like", true)
+            )
+            "ui.tap_key" -> ImeKeyboardController.tapKey(args.optString("key", ""))
+            "ui.check_send" -> ImeKeyboardController.checkAndMaybeSend(
+                autoTap = args.optBoolean("tap", false),
+                customQuery = args.optString("query", "")
             )
             "ui.text_action" -> AccessibilityController.textAction(args.optString("action", "paste"))
             "ui.scroll" -> AccessibilityController.scroll(args.optString("direction", "down"))
