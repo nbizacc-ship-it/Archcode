@@ -30,6 +30,7 @@ class RepoProviderSyncService(context: Context) {
         val secretKey = when (provider.id) {
             "nvidia_nim" -> BuildConfig.NVIDIA_NIM_API_KEY.trim()
             "google_aistudio" -> BuildConfig.GOOGLE_AISTUDIO_API_KEY.trim()
+            "opencode_zen" -> BuildConfig.OPENCODE_API_KEY.trim()
             else -> ""
         }
         return if (provider.apiKey.isBlank() && secretKey.isNotBlank() && !secretKey.startsWith("MY_")) {
@@ -134,6 +135,47 @@ class RepoProviderSyncService(context: Context) {
                                         current.defaultModelId
                                     } else {
                                         freeIds.first()
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Refresh live models from OpenCode Zen public catalog (prioritizing free models)
+        runCatching {
+            val zenIdx = baseProviders.indexOfFirst { it.id == "opencode_zen" }
+            if (zenIdx >= 0) {
+                val current = baseProviders[zenIdx]
+                val reqBuilder = Request.Builder()
+                    .url("https://opencode.ai/zen/v1/models")
+                    .addHeader("User-Agent", "ArchCode-Android")
+                if (current.apiKey.isNotBlank() && current.apiKey != "zero-key") {
+                    reqBuilder.addHeader("Authorization", "Bearer ${current.apiKey}")
+                }
+                client.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val data = JSONObject(resp.body?.string().orEmpty()).optJSONArray("data")
+                        if (data != null) {
+                            val allIds = mutableListOf<String>()
+                            for (i in 0 until data.length()) {
+                                val id = data.optJSONObject(i)?.optString("id").orEmpty().trim()
+                                if (id.isNotEmpty()) allIds.add(id)
+                            }
+                            val freeFirst = allIds.sortedByDescending { id ->
+                                id.contains("free", ignoreCase = true) ||
+                                    id == "big-pickle" ||
+                                    id == "grok-code"
+                            }.distinct().take(16)
+                            if (freeFirst.isNotEmpty()) {
+                                baseProviders[zenIdx] = current.copy(
+                                    availableModelsCsv = freeFirst.joinToString(","),
+                                    defaultModelId = if (current.defaultModelId in freeFirst) {
+                                        current.defaultModelId
+                                    } else {
+                                        freeFirst.first()
                                     }
                                 )
                             }

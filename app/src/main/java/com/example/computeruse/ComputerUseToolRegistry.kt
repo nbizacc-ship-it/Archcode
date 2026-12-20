@@ -219,13 +219,14 @@ object ComputerUseToolRegistry {
             canonicalName = "ui.type_text",
             wireName = "ui_type_text",
             category = "UI Control",
-            description = "Types text into a focused or matching editable text field on screen.",
+            description = "Types text into a focused or matching editable text field on screen with optional human-paced chunking.",
             params = listOf(
                 ToolParamSpec("text", "string", "Text to type", required = true),
                 ToolParamSpec("target_hint", "string", "Optional hint/label of the input field"),
                 ToolParamSpec("view_id", "string", "Optional view_id of the input field"),
                 ToolParamSpec("clear_first", "boolean", "Replace existing text (default true)"),
-                ToolParamSpec("submit", "boolean", "Trigger IME submit/Enter after typing (default false)")
+                ToolParamSpec("submit", "boolean", "Trigger IME submit/Enter after typing (default false)"),
+                ToolParamSpec("human_like", "boolean", "Type smoothly in natural chunks with pauses (default true)")
             ),
             riskLevel = ToolRiskLevel.UI_ACTION,
             permissionReq = ToolPermissionReq.ACCESSIBILITY
@@ -245,13 +246,71 @@ object ComputerUseToolRegistry {
             canonicalName = "ui.swipe",
             wireName = "ui_swipe",
             category = "UI Control",
-            description = "Performs a custom swipe gesture from (start_x, start_y) to (end_x, end_y).",
+            description = "Performs a smooth human-like swipe gesture from (start_x, start_y) to (end_x, end_y).",
             params = listOf(
                 ToolParamSpec("start_x", "number", "Start X px", required = true),
                 ToolParamSpec("start_y", "number", "Start Y px", required = true),
                 ToolParamSpec("end_x", "number", "End X px", required = true),
                 ToolParamSpec("end_y", "number", "End Y px", required = true),
-                ToolParamSpec("duration_ms", "integer", "Swipe duration ms (default 350)")
+                ToolParamSpec("duration_ms", "integer", "Swipe duration ms (default 360)"),
+                ToolParamSpec("curved", "boolean", "Use natural curved Bezier path (default true)")
+            ),
+            riskLevel = ToolRiskLevel.UI_ACTION,
+            permissionReq = ToolPermissionReq.ACCESSIBILITY
+        ),
+        RegisteredToolSpec(
+            canonicalName = "ui.double_tap",
+            wireName = "ui_double_tap",
+            category = "UI Control",
+            description = "Double-taps a UI element by text, view_id, or (x, y) coordinates (like zooming or liking posts).",
+            params = listOf(
+                ToolParamSpec("text", "string", "Element text"),
+                ToolParamSpec("view_id", "string", "Element view_id"),
+                ToolParamSpec("x", "number", "Screen X coordinate in px"),
+                ToolParamSpec("y", "number", "Screen Y coordinate in px"),
+                ToolParamSpec("interval_ms", "integer", "Gap between taps in ms (default 105)")
+            ),
+            riskLevel = ToolRiskLevel.UI_ACTION,
+            permissionReq = ToolPermissionReq.ACCESSIBILITY
+        ),
+        RegisteredToolSpec(
+            canonicalName = "ui.drag",
+            wireName = "ui_drag",
+            category = "UI Control",
+            description = "Press-and-hold drags an item or slider smoothly from (start_x, start_y) to (end_x, end_y).",
+            params = listOf(
+                ToolParamSpec("start_x", "number", "Start X px", required = true),
+                ToolParamSpec("start_y", "number", "Start Y px", required = true),
+                ToolParamSpec("end_x", "number", "End X px", required = true),
+                ToolParamSpec("end_y", "number", "End Y px", required = true),
+                ToolParamSpec("hold_ms", "integer", "Initial hold ms before drag (default 320)"),
+                ToolParamSpec("move_ms", "integer", "Drag travel duration ms (default 520)")
+            ),
+            riskLevel = ToolRiskLevel.UI_ACTION,
+            permissionReq = ToolPermissionReq.ACCESSIBILITY
+        ),
+        RegisteredToolSpec(
+            canonicalName = "ui.pinch",
+            wireName = "ui_pinch",
+            category = "UI Control",
+            description = "Performs a two-finger pinch zoom gesture ('in' or 'out') at optional center coordinates.",
+            params = listOf(
+                ToolParamSpec("direction", "string", "Zoom direction: 'in' or 'out' (default 'in')", required = true),
+                ToolParamSpec("center_x", "number", "Optional center X px"),
+                ToolParamSpec("center_y", "number", "Optional center Y px"),
+                ToolParamSpec("distance_px", "number", "Spread radius in px (default 220)"),
+                ToolParamSpec("duration_ms", "integer", "Pinch duration ms (default 420)")
+            ),
+            riskLevel = ToolRiskLevel.UI_ACTION,
+            permissionReq = ToolPermissionReq.ACCESSIBILITY
+        ),
+        RegisteredToolSpec(
+            canonicalName = "ui.text_action",
+            wireName = "ui_text_action",
+            category = "UI Control",
+            description = "Performs clipboard/editing actions on the focused text input: copy, paste, cut, select_all, clear, enter.",
+            params = listOf(
+                ToolParamSpec("action", "string", "Action: copy, paste, cut, select_all, clear, enter", required = true)
             ),
             riskLevel = ToolRiskLevel.UI_ACTION,
             permissionReq = ToolPermissionReq.ACCESSIBILITY
@@ -453,6 +512,95 @@ object ComputerUseToolRegistry {
             ),
             permissionReq = ToolPermissionReq.NOTIFICATIONS,
             aliases = listOf("app_notify")
+        ),
+
+        // --- Extended Phone-Node, Screen-Off & Human Navigation Tools (9 tools) ---
+        RegisteredToolSpec(
+            canonicalName = "device.global_action",
+            wireName = "device_global_action",
+            category = "Device",
+            description = "Triggers Android system navigation: back, home, recents, notifications, quick_settings, split_screen, or lock_screen.",
+            params = listOf(
+                ToolParamSpec("action", "string", "System action: back, home, recents, notifications, quick_settings, split_screen, lock_screen", required = true)
+            ),
+            riskLevel = ToolRiskLevel.UI_ACTION,
+            permissionReq = ToolPermissionReq.ACCESSIBILITY
+        ),
+        RegisteredToolSpec(
+            canonicalName = "device.get_screen_state",
+            wireName = "device_get_screen_state",
+            category = "Device",
+            description = "Reports screen on/off, keyguard locked/secure status, power-save mode, WakeLock status, and whether UI vs headless automation is available."
+        ),
+        RegisteredToolSpec(
+            canonicalName = "device.keep_awake",
+            wireName = "device_keep_awake",
+            category = "Device",
+            description = "Acquires a bounded PARTIAL_WAKE_LOCK (15–900s) so headless tasks (web, files, MCP, shell, alerts) continue smoothly even when the screen turns off.",
+            params = listOf(
+                ToolParamSpec("duration_sec", "integer", "Seconds to keep CPU awake (15 to 900, default 180)")
+            ),
+            riskLevel = ToolRiskLevel.UI_ACTION
+        ),
+        RegisteredToolSpec(
+            canonicalName = "device.release_awake",
+            wireName = "device_release_awake",
+            category = "Device",
+            description = "Releases the active ArchCode PARTIAL_WAKE_LOCK to save battery."
+        ),
+        RegisteredToolSpec(
+            canonicalName = "device.get_audio_state",
+            wireName = "device_get_audio_state",
+            category = "Device",
+            description = "Reads current ringer mode, music playback state, and media/ring/alarm/notification volume percentages."
+        ),
+        RegisteredToolSpec(
+            canonicalName = "device.set_volume",
+            wireName = "device_set_volume",
+            category = "Device",
+            description = "Sets volume percentage (0–100) for stream: media, ring, alarm, or notification.",
+            params = listOf(
+                ToolParamSpec("stream", "string", "Audio stream: media, ring, alarm, notification", required = true),
+                ToolParamSpec("percent", "integer", "Target volume percentage 0–100", required = true)
+            ),
+            riskLevel = ToolRiskLevel.UI_ACTION
+        ),
+        RegisteredToolSpec(
+            canonicalName = "device.media_control",
+            wireName = "device_media_control",
+            category = "Device",
+            description = "Controls active media playback via hardware media keys: play_pause, play, pause, next, previous, stop.",
+            params = listOf(
+                ToolParamSpec("action", "string", "Playback action: play_pause, play, pause, next, previous, stop", required = true)
+            ),
+            riskLevel = ToolRiskLevel.UI_ACTION
+        ),
+        RegisteredToolSpec(
+            canonicalName = "device.create_alarm_or_timer",
+            wireName = "device_create_alarm_or_timer",
+            category = "Device",
+            description = "Opens Android Clock prefilled with an alarm (hour/minute) or countdown timer (duration_sec) and label.",
+            params = listOf(
+                ToolParamSpec("mode", "string", "'alarm' or 'timer'", required = true),
+                ToolParamSpec("hour", "integer", "Alarm hour 0–23"),
+                ToolParamSpec("minute", "integer", "Alarm minute 0–59"),
+                ToolParamSpec("duration_sec", "integer", "Timer duration in seconds"),
+                ToolParamSpec("label", "string", "Optional alarm/timer label")
+            ),
+            riskLevel = ToolRiskLevel.UI_ACTION
+        ),
+        RegisteredToolSpec(
+            canonicalName = "device.compose_draft",
+            wireName = "device_compose_draft",
+            category = "Device",
+            description = "Opens an email, SMS, or Android share-sheet draft composer for user review (never sends automatically). Requires user confirmation.",
+            params = listOf(
+                ToolParamSpec("channel", "string", "Channel: email, sms, or share", required = true),
+                ToolParamSpec("recipient", "string", "Optional email address or phone number"),
+                ToolParamSpec("subject", "string", "Optional email/share subject"),
+                ToolParamSpec("body", "string", "Draft message body", required = true)
+            ),
+            riskLevel = ToolRiskLevel.CONSEQUENTIAL
         )
     )
 

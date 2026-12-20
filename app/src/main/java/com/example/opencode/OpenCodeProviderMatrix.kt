@@ -23,6 +23,7 @@ object OpenCodeProviderMatrix {
                 "google_aistudio" -> "google"
                 "sandbox_gemini" -> "archcode-sandbox-gemini"
                 "nvidia_nim" -> "nvidia"
+                "opencode_zen" -> "opencode"
                 else -> cfg.id
             }
             val zeroKeyPreserved = cfg.id == "sandbox_gemini" || cfg.id == "pollinations" || cfg.id == "ollama"
@@ -81,6 +82,7 @@ object OpenCodeProviderMatrix {
                     val providerId = when (cfg.id) {
                         "google_aistudio" -> "google"
                         "nvidia_nim" -> "nvidia"
+                        "opencode_zen" -> "opencode"
                         else -> cfg.id
                     }
                     putJsonObject(providerId) {
@@ -120,6 +122,7 @@ object OpenCodeProviderMatrix {
         "google_aistudio" -> "GOOGLE_GENERATIVE_AI_API_API_KEY".replace("_API_API_", "_API_")
         "deepseek" -> "DEEPSEEK_API_KEY"
         "mistral" -> "MISTRAL_API_KEY"
+        "opencode_zen" -> "OPENCODE_API_KEY"
         else -> "${providerId.uppercase()}_API_KEY"
     }
 }

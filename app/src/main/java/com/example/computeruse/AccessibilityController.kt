@@ -261,7 +261,8 @@ object AccessibilityController {
         targetHint: String = "",
         viewId: String = "",
         clearFirst: Boolean = true,
-        submit: Boolean = false
+        submit: Boolean = false,
+        humanLike: Boolean = true
     ): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
         if (svc == null) return@withContext err!!
@@ -282,28 +283,152 @@ object AccessibilityController {
         targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         delay(80)
 
-        val newValue = if (clearFirst) {
-            text
-        } else {
-            val existing = targetNode.text?.toString().orEmpty()
-            existing + text
+        val prefix = if (clearFirst) "" else targetNode.text?.toString().orEmpty()
+        val plan = HumanGestureMath.buildTypingPlan(prefix, text, humanLike = humanLike)
+        var setOk = false
+        for (step in plan) {
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, step.cumulativeText)
+            }
+            setOk = targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            if (!setOk) break
+            if (step.delayMs > 0L) delay(step.delayMs)
         }
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newValue)
-        }
-        val setOk = targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
 
         var submitOk = false
         if (setOk && submit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            delay(80)
+            delay(85)
             submitOk = targetNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
         }
 
         JSONObject().apply {
             put("ok", setOk)
             put("typed_length", text.length)
+            put("typing_steps", plan.size)
+            put("human_like", humanLike)
             put("submitted", submitOk)
             put("target_class", targetNode.className?.toString()?.substringAfterLast('.').orEmpty())
+        }.toString(2)
+    }
+
+    suspend fun doubleTap(
+        x: Float = -1f,
+        y: Float = -1f,
+        text: String = "",
+        viewId: String = "",
+        intervalMs: Long = 105L
+    ): String = withContext(Dispatchers.Default) {
+        val (svc, err) = requireServiceOrErrorJson()
+        if (svc == null) return@withContext err!!
+
+        val root = svc.rootOrWindowRoot()
+        var targetX = x
+        var targetY = y
+        if ((text.isNotBlank() || viewId.isNotBlank()) && root != null) {
+            val query = viewId.ifBlank { text }
+            val by = if (viewId.isNotBlank()) "view_id" else "any"
+            val node = collectMatchingNodes(root, query.lowercase(), by).firstOrNull()
+            if (node != null) {
+                val bounds = Rect().apply { node.getBoundsInScreen(this) }
+                targetX = bounds.centerX().toFloat()
+                targetY = bounds.centerY().toFloat()
+            }
+        }
+        if (targetX < 0f || targetY < 0f) {
+            return@withContext JSONObject().put("ok", false).put("error", "Target element or coordinates not found for double tap.").toString(2)
+        }
+        val ok = svc.dispatchDoubleTapGesture(targetX, targetY, intervalMs)
+        JSONObject().apply {
+            put("ok", ok)
+            put("x", targetX.toInt())
+            put("y", targetY.toInt())
+            put("interval_ms", intervalMs)
+        }.toString(2)
+    }
+
+    suspend fun dragAndDrop(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        holdMs: Long = 320L,
+        moveMs: Long = 520L
+    ): String = withContext(Dispatchers.Default) {
+        val (svc, err) = requireServiceOrErrorJson()
+        if (svc == null) return@withContext err!!
+        val ok = svc.dispatchDragGesture(startX, startY, endX, endY, holdMs, moveMs)
+        JSONObject().apply {
+            put("ok", ok)
+            put("start_x", startX.toInt())
+            put("start_y", startY.toInt())
+            put("end_x", endX.toInt())
+            put("end_y", endY.toInt())
+            put("hold_ms", holdMs)
+            put("move_ms", moveMs)
+        }.toString(2)
+    }
+
+    suspend fun pinchZoom(
+        direction: String = "in",
+        centerX: Float = -1f,
+        centerY: Float = -1f,
+        distancePx: Float = 220f,
+        durationMs: Long = 420L
+    ): String = withContext(Dispatchers.Default) {
+        val (svc, err) = requireServiceOrErrorJson()
+        if (svc == null) return@withContext err!!
+        val dm = svc.resources.displayMetrics
+        val cx = if (centerX > 0f) centerX else dm.widthPixels / 2f
+        val cy = if (centerY > 0f) centerY else dm.heightPixels / 2f
+        val zoomIn = direction.trim().lowercase() != "out"
+        val ok = svc.dispatchPinchGesture(cx, cy, zoomIn = zoomIn, distancePx = distancePx, durationMs = durationMs)
+        JSONObject().apply {
+            put("ok", ok)
+            put("direction", if (zoomIn) "in" else "out")
+            put("center_x", cx.toInt())
+            put("center_y", cy.toInt())
+        }.toString(2)
+    }
+
+    suspend fun textAction(action: String): String = withContext(Dispatchers.Default) {
+        val (svc, err) = requireServiceOrErrorJson()
+        if (svc == null) return@withContext err!!
+        val root = svc.rootOrWindowRoot()
+            ?: return@withContext JSONObject().put("ok", false).put("error", "No active window root available.").toString(2)
+        val target = findFocusedOrFirstEditable(root)
+            ?: return@withContext JSONObject().put("ok", false).put("error", "No focused or editable text field found.").toString(2)
+
+        val norm = action.trim().lowercase()
+        val ok = when (norm) {
+            "copy" -> target.performAction(AccessibilityNodeInfo.ACTION_COPY)
+            "paste" -> target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            "cut" -> target.performAction(AccessibilityNodeInfo.ACTION_CUT)
+            "select_all" -> {
+                val len = target.text?.length ?: 0
+                val args = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, len)
+                }
+                target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
+            }
+            "clear" -> {
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+                }
+                target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            }
+            "enter", "submit" -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                } else {
+                    false
+                }
+            }
+            else -> return@withContext JSONObject().put("ok", false).put("error", "Unsupported text action '$action'. Use copy, paste, cut, select_all, clear, or enter.").toString(2)
+        }
+        JSONObject().apply {
+            put("ok", ok)
+            put("action", norm)
         }.toString(2)
     }
 
@@ -349,32 +474,46 @@ object AccessibilityController {
         startY: Float,
         endX: Float,
         endY: Float,
-        durationMs: Long = 350L
+        durationMs: Long = 360L,
+        curved: Boolean = true
     ): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
         if (svc == null) return@withContext err!!
-        val ok = svc.dispatchSwipeGesture(startX, startY, endX, endY, durationMs)
+        val ok = svc.dispatchSwipeGesture(startX, startY, endX, endY, durationMs, curved = curved)
         JSONObject().apply {
             put("ok", ok)
             put("start_x", startX.toInt())
             put("start_y", startY.toInt())
             put("end_x", endX.toInt())
             put("end_y", endY.toInt())
+            put("curved", curved)
         }.toString(2)
     }
 
-    fun pressBack(): String {
-        val (svc, err) = requireServiceOrErrorJson()
-        if (svc == null) return err!!
-        val ok = svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-        return JSONObject().put("ok", ok).put("action", "back").toString(2)
-    }
+    fun pressBack(): String = globalAction("back")
 
-    fun pressHome(): String {
+    fun pressHome(): String = globalAction("home")
+
+    fun globalAction(action: String): String {
         val (svc, err) = requireServiceOrErrorJson()
         if (svc == null) return err!!
-        val ok = svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-        return JSONObject().put("ok", ok).put("action", "home").toString(2)
+        val norm = action.trim().lowercase()
+        val code = when (norm) {
+            "back" -> AccessibilityService.GLOBAL_ACTION_BACK
+            "home" -> AccessibilityService.GLOBAL_ACTION_HOME
+            "recents", "overview" -> AccessibilityService.GLOBAL_ACTION_RECENTS
+            "notifications", "notif_shade" -> AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
+            "quick_settings" -> AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS
+            "split_screen" -> AccessibilityService.GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN
+            "lock_screen" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN
+            } else {
+                return JSONObject().put("ok", false).put("error", "lock_screen requires Android 9+ (API 28).").toString(2)
+            }
+            else -> return JSONObject().put("ok", false).put("error", "Unsupported global action '$action'. Use back, home, recents, notifications, quick_settings, split_screen, or lock_screen.").toString(2)
+        }
+        val ok = svc.performGlobalAction(code)
+        return JSONObject().put("ok", ok).put("action", norm).toString(2)
     }
 
     private fun collectMatchingNodes(

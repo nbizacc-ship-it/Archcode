@@ -341,7 +341,11 @@ fun ArchCodeApp(vm: MainViewModel = viewModel()) {
                                     onDismissError = vm::clearChatError,
                                     onOpenRepos = { navigateTab(AppRoutes.REPOS) },
                                     onOpenProxy = { navigateTab(AppRoutes.PROXY) },
-                                    onNotify = ::showToast
+                                    onNotify = ::showToast,
+                                    openCodeState = openCodeState,
+                                    onSelectRuntimeMode = vm::selectRuntimeMode,
+                                    onResolveOpenCodePermission = vm::resolveOpenCodePermission,
+                                    onOpenAgentHub = { navigateTab(AppRoutes.AGENT) }
                                 )
                             }
                             composable(AppRoutes.AGENT) {
@@ -412,6 +416,7 @@ fun ArchCodeApp(vm: MainViewModel = viewModel()) {
                                     openCodeVerificationReport = vm.openCodeVerificationReport(),
                                     onResolveOpenCodePermission = vm::resolveOpenCodePermission,
                                     onToggleOpenCodeChecklist = vm::toggleOpenCodeChecklist,
+                                    onSyncOpenCodeWorkspace = { vm.syncOpenCodeWorkspace(::showToast) },
                                     onNotify = ::showToast
                                 )
                             }

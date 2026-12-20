@@ -29,11 +29,12 @@ class AgentRepository(context: Context) {
 
     val configFlow: Flow<AgentConfig> = appContext.agentDataStore.data.map { prefs ->
         val raw = prefs[KEY_AGENT_CONFIG]
-        if (raw.isNullOrBlank()) {
+        val parsed = if (raw.isNullOrBlank()) {
             AgentConfig()
         } else {
             runCatching { adapter.fromJson(raw) }.getOrNull() ?: AgentConfig()
         }
+        mergeMissingDefaults(parsed)
     }
 
     suspend fun getConfigOnce(): AgentConfig = configFlow.first()
@@ -43,7 +44,7 @@ class AgentRepository(context: Context) {
             val current = prefs[KEY_AGENT_CONFIG]?.let {
                 runCatching { adapter.fromJson(it) }.getOrNull()
             } ?: AgentConfig()
-            val updated = transform(current)
+            val updated = transform(mergeMissingDefaults(current))
             prefs[KEY_AGENT_CONFIG] = adapter.toJson(updated)
         }
     }
@@ -57,6 +58,27 @@ class AgentRepository(context: Context) {
 
         private val _workspaceVersion = MutableStateFlow(0)
         val workspaceVersion: StateFlow<Int> = _workspaceVersion.asStateFlow()
+
+        /**
+         * Preserves user toggles & custom items while automatically appending any newly shipped
+         * default skills or MCP servers that were absent from an older persisted config.
+         */
+        fun mergeMissingDefaults(config: AgentConfig): AgentConfig {
+            val existingSkillIds = config.skills.map { it.id }.toSet()
+            val missingSkills = AgentSkillsCatalog.defaultSkills().filterNot { it.id in existingSkillIds }
+
+            val existingMcpIds = config.mcpServers.map { it.id }.toSet()
+            val missingMcps = AgentSkillsCatalog.defaultMcpServers().filterNot { it.id in existingMcpIds }
+
+            return if (missingSkills.isEmpty() && missingMcps.isEmpty()) {
+                config
+            } else {
+                config.copy(
+                    skills = config.skills + missingSkills,
+                    mcpServers = config.mcpServers + missingMcps
+                )
+            }
+        }
 
         fun recordToolLog(toolName: String, summary: String, isError: Boolean = false) {
             val entry = AgentToolLog(

@@ -130,6 +130,7 @@ fun AgentStudioScreen(
     openCodeVerificationReport: String,
     onResolveOpenCodePermission: (OpenCodePermissionReply) -> Unit,
     onToggleOpenCodeChecklist: (String, Boolean) -> Unit,
+    onSyncOpenCodeWorkspace: () -> Unit = {},
     onNotify: (String) -> Unit
 ) {
     val tokens = LocalRiceTokens.current
@@ -211,15 +212,15 @@ fun AgentStudioScreen(
                     onCheckedChange = { enabled -> onUpdateConfig { it.copy(allowWebTools = enabled) } }
                 )
                 AgentToggleRow(
-                    title = "Autonomous Computer Use (27 Tools)",
-                    subtitle = "Accessibility UI automation, Screen Vision, SAF files & confined shell",
+                    title = "Autonomous Computer Use (${AgentSkillsCatalog.builtInTools().size} Tools)",
+                    subtitle = "Human gestures, typing, screen-off WakeLock, audio/alarms, Vision, SAF & shell",
                     checked = agentConfig.allowComputerUse,
                     tag = "toggle_computer_use",
                     onCheckedChange = onToggleComputerUse
                 )
                 AgentToggleRow(
                     title = "Confirm Consequential Actions",
-                    subtitle = "Require explicit Approve/Deny dialog for shell, delete, move, rename",
+                    subtitle = "Require explicit Approve/Deny dialog for shell, delete, move, rename, drafts",
                     checked = agentConfig.requireApprovalForConsequential,
                     tag = "toggle_confirm_consequential",
                     onCheckedChange = onSetConfirmationPolicy
@@ -238,8 +239,8 @@ fun AgentStudioScreen(
                     "Computer Use" to Icons.Default.TouchApp,
                     "OpenCode V2" to Icons.Default.Terminal,
                     "Localhost Sites (${workspaceFiles.size})" to Icons.Default.Language,
-                    "Skills & CLAUDE.md (${agentConfig.skills.count { it.isEnabled }})" to Icons.Default.Extension,
-                    "MCP & Tools (${agentConfig.mcpServers.count { it.isEnabled }})" to Icons.Default.Hub
+                    "Skills & CLAUDE.md (${agentConfig.skills.count { it.isEnabled }}/${agentConfig.skills.size})" to Icons.Default.Extension,
+                    "MCP & Tools (${agentConfig.mcpServers.count { it.isEnabled }}/${agentConfig.mcpServers.size})" to Icons.Default.Hub
                 )
                 tabs.forEachIndexed { idx, (label, icon) ->
                     val selected = selectedTab == idx
@@ -313,6 +314,7 @@ fun AgentStudioScreen(
                     verificationReportText = openCodeVerificationReport,
                     onResolvePermission = onResolveOpenCodePermission,
                     onToggleChecklist = onToggleOpenCodeChecklist,
+                    onSyncWorkspace = onSyncOpenCodeWorkspace,
                     onNotify = onNotify
                 )
             }
@@ -701,7 +703,7 @@ fun AgentStudioScreen(
                                 ) {
                                     Text("Test", fontFamily = tokens.codeFont, fontSize = 11.sp, color = tokens.accent)
                                 }
-                                if (srv.id != "mcp_context7") {
+                                if (srv.id !in setOf("mcp_context7", "mcp_deepwiki_remote")) {
                                     IconButton(onClick = { onDeleteMcp(srv.id) }, modifier = Modifier.size(30.dp)) {
                                         Icon(Icons.Default.DeleteOutline, contentDescription = "Delete MCP", tint = tokens.statusRed, modifier = Modifier.size(16.dp))
                                     }

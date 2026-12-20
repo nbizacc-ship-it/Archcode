@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
+import com.example.agent.AgentConfig
 import com.example.computeruse.SafFileController
 import com.example.computeruse.SafetyPolicyManager
 import com.example.data.local.ProviderConfigEntity
@@ -148,6 +149,41 @@ class OpenCodeRuntimeManager(
         scope.launch {
             val (ok, detail) = verifier.probeWorkspaceAccess()
             _state.update { it.copy(sharedWorkspaceAccessible = ok, sharedWorkspaceDetail = detail) }
+        }
+    }
+
+    suspend fun syncWorkspaceConfigSuspend(
+        providers: List<ProviderConfigEntity>,
+        agentConfig: AgentConfig,
+        proxyPort: Int
+    ): OpenCodeWorkspaceSyncResult {
+        val sharedPath = _state.value.termuxCheck.sharedWorkspacePath
+        val result = OpenCodeWorkspaceSync.syncToSharedWorkspace(
+            sharedPath = sharedPath,
+            safController = safController,
+            providers = providers,
+            agentConfig = agentConfig,
+            proxyPort = proxyPort
+        )
+        _state.update {
+            it.copy(
+                sharedWorkspaceAccessible = if (result.ok) true else it.sharedWorkspaceAccessible,
+                workspaceSyncDetail = result.detail
+            )
+        }
+        appendLog("workspace.sync", result.detail, isError = !result.ok)
+        return result
+    }
+
+    fun syncWorkspaceConfig(
+        providers: List<ProviderConfigEntity>,
+        agentConfig: AgentConfig,
+        proxyPort: Int,
+        onComplete: (OpenCodeWorkspaceSyncResult) -> Unit = {}
+    ) {
+        scope.launch {
+            val res = syncWorkspaceConfigSuspend(providers, agentConfig, proxyPort)
+            onComplete(res)
         }
     }
 

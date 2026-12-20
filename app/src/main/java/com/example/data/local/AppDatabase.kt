@@ -131,6 +131,20 @@ object DefaultRepoSeed {
             sortOrder = -1
         ),
         ProviderConfigEntity(
+            id = "opencode_zen",
+            name = "OpenCode Zen (Console)",
+            shortTag = "ZEN",
+            baseUrl = "https://opencode.ai/zen/v1",
+            apiFormat = "OPENAI",
+            defaultModelId = "big-pickle",
+            availableModelsCsv = "big-pickle,grok-code,minimax-m2.5-free,glm-4.7-free",
+            mappedTier = "sonnet",
+            isEnabled = true,
+            isFreeTier = true,
+            signupHint = "OpenCode Zen key (oc_sk_...) via AI Studio Secrets panel (OPENCODE_API_KEY) or opencode.ai/auth",
+            sortOrder = 0
+        ),
+        ProviderConfigEntity(
             id = "openrouter",
             name = "OpenRouter (:free)",
             shortTag = "OR",

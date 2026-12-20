@@ -7,6 +7,7 @@ import com.example.agent.AgentSkill
 import com.example.agent.AgentSkillsCatalog
 import com.example.agent.AgentToolCall
 import com.example.agent.AgentToolExecutor
+import com.example.agent.AgentWorkspaceFile
 import com.example.agent.McpClientManager
 import com.example.agent.McpServerConfig
 import com.example.computeruse.ComputerUseEngine
@@ -38,6 +39,7 @@ import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
@@ -181,7 +183,7 @@ class LocalHttpProxyServer(
                     writeJson(output, 200, json.toString())
                 }
 
-                request.method == "GET" && request.path == "/v1/models" -> {
+                request.method == "GET" && (request.path == "/v1/models" || request.path == "/v1/llm/models") -> {
                     val providers = db.providerConfigDao().getAllOnce().filter { it.isEnabled }
                     val dataArr = JSONArray()
                     val firebaseReady = isFirebaseReady()
@@ -308,7 +310,7 @@ class LocalHttpProxyServer(
                     }
                 }
 
-                request.method == "POST" && (request.path == "/v1/messages" || request.path == "/v1/chat/completions") -> {
+                request.method == "POST" && (request.path == "/v1/messages" || request.path == "/v1/chat/completions" || request.path == "/v1/llm/chat/completions") -> {
                     handleMessagesProxy(request, output)
                 }
 
@@ -356,7 +358,8 @@ class LocalHttpProxyServer(
         }
 
         val agentConfig = agentRepo.getConfigOnce()
-        val useAgentLoop = agentConfig.agentModeEnabled && !reqJson.optBoolean("disable_agent", false)
+        val forceLlmPassthrough = request.path.startsWith("/v1/llm/") || request.headers["x-archcode-passthrough"] == "1"
+        val useAgentLoop = !forceLlmPassthrough && agentConfig.agentModeEnabled && !reqJson.optBoolean("disable_agent", false)
         if (useAgentLoop) {
             val zeroKeyFallback = providers.firstOrNull { it.id == "pollinations" && it.isEnabled }
             handleAgentConversation(
@@ -676,19 +679,59 @@ class LocalHttpProxyServer(
         }
     }
 
+    private fun resolveSharedOpenCodeFile(relPath: String): File? {
+        val cleaned = relPath.trim().trimStart('/')
+        val sharedRoot = File("/storage/emulated/0/Documents/ArchCode").canonicalFile
+        if (!sharedRoot.exists() || !sharedRoot.isDirectory) return null
+        if (cleaned.isBlank()) return sharedRoot
+        val target = File(sharedRoot, cleaned).canonicalFile
+        if (!target.path.startsWith(sharedRoot.path + File.separator) && target != sharedRoot) return null
+        return target
+    }
+
+    private fun listSharedOpenCodeFiles(): List<AgentWorkspaceFile> {
+        val sharedRoot = File("/storage/emulated/0/Documents/ArchCode").canonicalFile
+        if (!sharedRoot.exists() || !sharedRoot.isDirectory) return emptyList()
+        return runCatching {
+            sharedRoot.walkTopDown()
+                .maxDepth(4)
+                .filter { it.isFile && !it.name.startsWith(".") }
+                .map { file ->
+                    val rel = file.relativeTo(sharedRoot).path.replace(File.separatorChar, '/')
+                    AgentWorkspaceFile(
+                        path = rel,
+                        sizeBytes = file.length(),
+                        modifiedAtMs = file.lastModified(),
+                        previewUrl = "http://127.0.0.1:$port/preview/$rel"
+                    )
+                }
+                .take(120)
+                .toList()
+        }.getOrDefault(emptyList())
+    }
+
+    private fun mergedPreviewFiles(): List<AgentWorkspaceFile> {
+        val internal = toolExecutor.listWorkspaceFiles()
+        val internalPaths = internal.map { it.path }.toSet()
+        val shared = listSharedOpenCodeFiles().filterNot { it.path in internalPaths }
+        return (internal + shared).sortedByDescending { it.modifiedAtMs }
+    }
+
     private fun serveWorkspacePreview(rawPath: String, output: OutputStream) {
         val rawRel = rawPath.removePrefix("/preview").trimStart('/')
         val decodedRel = runCatching { URLDecoder.decode(rawRel, "UTF-8") }.getOrDefault(rawRel)
 
         if (decodedRel.isBlank()) {
             val indexFile = toolExecutor.resolveSafeWorkspaceFile("index.html")
-            if (indexFile != null && indexFile.exists() && indexFile.isFile) {
+                ?.takeIf { it.exists() && it.isFile }
+                ?: resolveSharedOpenCodeFile("index.html")?.takeIf { it.exists() && it.isFile }
+            if (indexFile != null) {
                 val bytes = runCatching { indexFile.readBytes() }.getOrDefault(ByteArray(0))
                 ProxyRuntimeManager.appendLog("GET", rawPath, "Served localhost /preview/index.html")
                 writeResponse(output, 200, "text/html; charset=utf-8", bytes)
                 return
             }
-            val files = toolExecutor.listWorkspaceFiles()
+            val files = mergedPreviewFiles()
             val listHtml = buildString {
                 append("<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>")
                 append("<title>ArchCode Localhost Preview</title>")
@@ -699,7 +742,7 @@ class LocalHttpProxyServer(
                 append("<h2>ArchCode Localhost Workspace (/preview/)</h2>")
                 append("<p><a href='/'>← Back to ArchCode Chat</a></p><div class='card'>")
                 if (files.isEmpty()) {
-                    append("<p>No files saved in workspace yet. Ask the Agent in chat to build a website or save a document!</p>")
+                    append("<p>No files saved in workspace yet. Ask OpenCode or Agent in chat to build a website or save a document!</p>")
                 } else {
                     files.forEach { f ->
                         append("<div class='row'><a href='/preview/${f.path}'>${f.path}</a><span>${f.sizeBytes} B</span></div>")
@@ -712,7 +755,9 @@ class LocalHttpProxyServer(
         }
 
         val target = toolExecutor.resolveSafeWorkspaceFile(decodedRel)
-        if (target == null || !target.exists() || !target.isFile) {
+            ?.takeIf { it.exists() && it.isFile }
+            ?: resolveSharedOpenCodeFile(decodedRel)?.takeIf { it.exists() && it.isFile }
+        if (target == null) {
             val notFoundHtml = "<!DOCTYPE html><html><body style='background:#11111b;color:#cdd6f4;font-family:monospace;padding:24px;'><h3>404 · File not found in workspace</h3><p>$decodedRel</p><p><a href='/preview/' style='color:#89b4fa;'>Browse workspace</a> · <a href='/' style='color:#fab387;'>Back to Chat</a></p></body></html>"
             writeResponse(output, 404, "text/html; charset=utf-8", notFoundHtml.toByteArray(StandardCharsets.UTF_8))
             return
@@ -736,7 +781,7 @@ class LocalHttpProxyServer(
 
     private fun workspaceFilesJson(): JSONArray {
         val arr = JSONArray()
-        toolExecutor.listWorkspaceFiles().forEach { f ->
+        mergedPreviewFiles().forEach { f ->
             arr.put(
                 JSONObject().apply {
                     put("path", f.path)
@@ -1567,7 +1612,7 @@ class LocalHttpProxyServer(
 
     private fun extractSystemPrompt(reqJson: JSONObject): String {
         val systemField = reqJson.opt("system")
-        return when (systemField) {
+        val direct = when (systemField) {
             is String -> systemField
             is JSONArray -> buildString {
                 for (i in 0 until systemField.length()) {
@@ -1577,6 +1622,16 @@ class LocalHttpProxyServer(
             }.trim()
             else -> ""
         }
+        if (direct.isNotBlank()) return direct
+        val msgs = reqJson.optJSONArray("messages") ?: return ""
+        return buildString {
+            for (i in 0 until msgs.length()) {
+                val m = msgs.optJSONObject(i) ?: continue
+                if (m.optString("role") == "system") {
+                    append(m.optString("content")).append("\n")
+                }
+            }
+        }.trim()
     }
 
     private fun extractChatTurns(reqJson: JSONObject): List<SimpleChatTurn> {
@@ -1598,8 +1653,26 @@ class LocalHttpProxyServer(
                     }
                     else -> contentAny?.toString().orEmpty()
                 }
-                if (role == "user" || role == "assistant") {
-                    add(SimpleChatTurn(role, textContent))
+                when (role) {
+                    "user" -> add(SimpleChatTurn("user", textContent))
+                    "assistant" -> {
+                        val toolCalls = m.optJSONArray("tool_calls")
+                        val formatted = if (toolCalls != null && toolCalls.length() > 0 && textContent.isBlank()) {
+                            buildString {
+                                for (tcIdx in 0 until toolCalls.length()) {
+                                    val fn = toolCalls.optJSONObject(tcIdx)?.optJSONObject("function")
+                                    append("Calling tool ${fn?.optString("name")} with ${fn?.optString("arguments")}\n")
+                                }
+                            }.trim()
+                        } else {
+                            textContent
+                        }
+                        if (formatted.isNotBlank()) add(SimpleChatTurn("assistant", formatted))
+                    }
+                    "tool" -> {
+                        val toolCallId = m.optString("tool_call_id", "tool")
+                        add(SimpleChatTurn("user", "[Tool Result ($toolCallId)]:\n$textContent"))
+                    }
                 }
             }
         }

@@ -16,6 +16,7 @@ import com.example.R
 import com.example.computeruse.AccessibilityController
 import com.example.computeruse.AppAndBrowserController
 import com.example.computeruse.ComputerUseToolRegistry
+import com.example.computeruse.PhoneNodePowerController
 import com.example.computeruse.RegisteredToolSpec
 import com.example.computeruse.SafFileController
 import com.example.computeruse.SafetyPolicyManager
@@ -75,21 +76,47 @@ class AgentToolExecutor(
 
     fun listWorkspaceFiles(): List<AgentWorkspaceFile> {
         val root = workspaceDir.canonicalFile
-        if (!root.exists()) return emptyList()
-        return root.walkTopDown()
-            .filter { it.isFile }
-            .sortedByDescending { it.lastModified() }
-            .map { file ->
-                val rel = file.canonicalPath.removePrefix(root.path).trimStart(File.separatorChar)
-                    .replace(File.separatorChar, '/')
-                AgentWorkspaceFile(
-                    path = rel,
-                    sizeBytes = file.length(),
-                    modifiedAtMs = file.lastModified(),
-                    previewUrl = "http://127.0.0.1:$port/preview/$rel"
-                )
-            }
-            .toList()
+        val internal = if (root.exists()) {
+            root.walkTopDown()
+                .filter { it.isFile }
+                .map { file ->
+                    val rel = file.canonicalPath.removePrefix(root.path).trimStart(File.separatorChar)
+                        .replace(File.separatorChar, '/')
+                    AgentWorkspaceFile(
+                        path = rel,
+                        sizeBytes = file.length(),
+                        modifiedAtMs = file.lastModified(),
+                        previewUrl = "http://127.0.0.1:$port/preview/$rel"
+                    )
+                }
+                .toList()
+        } else {
+            emptyList()
+        }
+        val internalPaths = internal.map { it.path }.toSet()
+        val sharedRoot = File("/storage/emulated/0/Documents/ArchCode").canonicalFile
+        val shared = if (sharedRoot.exists() && sharedRoot.isDirectory) {
+            runCatching {
+                sharedRoot.walkTopDown()
+                    .maxDepth(4)
+                    .filter { it.isFile && !it.name.startsWith(".") && it.name != "opencode.json" && it.name != "AGENTS.md" }
+                    .map { file ->
+                        val rel = file.relativeTo(sharedRoot).path.replace(File.separatorChar, '/')
+                        AgentWorkspaceFile(
+                            path = rel,
+                            sizeBytes = file.length(),
+                            modifiedAtMs = file.lastModified(),
+                            previewUrl = "http://127.0.0.1:$port/preview/$rel"
+                        )
+                    }
+                    .filterNot { it.path in internalPaths }
+                    .take(120)
+                    .toList()
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        return (internal + shared).sortedByDescending { it.modifiedAtMs }
     }
 
     fun deleteWorkspaceFile(path: String): Boolean {
@@ -102,22 +129,40 @@ class AgentToolExecutor(
     fun activeToolSpecs(config: AgentConfig): List<RegisteredToolSpec> {
         val enabledMcpIds = config.mcpServers.filter { it.isEnabled }.map { it.id }.toSet()
         return ComputerUseToolRegistry.allTools.filter { spec ->
-            when (spec.category) {
-                "UI Control" -> config.allowComputerUse && "mcp_computer_use" in enabledMcpIds
-                "Terminal" -> config.allowComputerUse && "mcp_computer_use" in enabledMcpIds
-                "Files" -> "mcp_localhost_fs" in enabledMcpIds || config.allowComputerUse
-                "Browser & Web" -> {
-                    if (spec.canonicalName == "browser.open_url") config.allowPhoneTools || config.allowComputerUse
-                    else config.allowWebTools && "mcp_web_github" in enabledMcpIds
+            when (spec.canonicalName) {
+                "ui.tap", "ui.double_tap", "ui.long_press", "ui.scroll", "ui.swipe", "ui.drag", "ui.pinch" ->
+                    config.allowComputerUse && ("mcp_human_gestures" in enabledMcpIds || "mcp_computer_use" in enabledMcpIds)
+                "ui.type_text", "ui.text_action" ->
+                    config.allowComputerUse && ("mcp_human_typing" in enabledMcpIds || "mcp_computer_use" in enabledMcpIds)
+                "ui.get_hierarchy", "ui.find_element", "device.get_screen", "device.capture_screen" ->
+                    config.allowComputerUse && ("mcp_screen_vision" in enabledMcpIds || "mcp_computer_use" in enabledMcpIds)
+                "device.press_back", "device.press_home", "device.global_action" ->
+                    (config.allowComputerUse || config.allowPhoneTools) && ("mcp_system_nav" in enabledMcpIds || "mcp_computer_use" in enabledMcpIds)
+                "device.list_apps", "device.launch_app" ->
+                    (config.allowComputerUse || config.allowPhoneTools) && ("mcp_app_launcher" in enabledMcpIds || "mcp_computer_use" in enabledMcpIds)
+                "browser.open_url" ->
+                    (config.allowPhoneTools || config.allowComputerUse) && ("mcp_app_launcher" in enabledMcpIds || "mcp_comms_drafts" in enabledMcpIds || "mcp_phone_bridge" in enabledMcpIds)
+                "device.get_screen_state", "device.keep_awake", "device.release_awake", "device.wait" ->
+                    config.allowPhoneTools && ("mcp_background_node" in enabledMcpIds || "mcp_phone_bridge" in enabledMcpIds)
+                "device.get_audio_state", "device.set_volume", "device.media_control" ->
+                    config.allowPhoneTools && "mcp_media_audio" in enabledMcpIds
+                "device.create_alarm_or_timer" ->
+                    config.allowPhoneTools && "mcp_scheduler_alarms" in enabledMcpIds
+                "device.compose_draft" ->
+                    config.allowPhoneTools && "mcp_comms_drafts" in enabledMcpIds
+                "device.clipboard_read", "device.clipboard_write" ->
+                    config.allowPhoneTools && ("mcp_phone_bridge" in enabledMcpIds || "mcp_human_typing" in enabledMcpIds)
+                "device.notify" ->
+                    config.allowPhoneTools && ("mcp_phone_bridge" in enabledMcpIds || "mcp_background_node" in enabledMcpIds || "mcp_scheduler_alarms" in enabledMcpIds)
+                "device.get_info" ->
+                    config.allowPhoneTools && "mcp_phone_bridge" in enabledMcpIds
+                "terminal.execute", "terminal.get_process", "terminal.stop_process" ->
+                    config.allowComputerUse && ("mcp_termux_shell" in enabledMcpIds || "mcp_computer_use" in enabledMcpIds)
+                else -> when (spec.category) {
+                    "Files" -> "mcp_localhost_fs" in enabledMcpIds || config.allowComputerUse
+                    "Browser & Web" -> config.allowWebTools && "mcp_web_github" in enabledMcpIds
+                    else -> true
                 }
-                "Device" -> {
-                    if (spec.canonicalName in setOf("device.get_screen", "device.capture_screen", "device.press_back", "device.press_home", "device.launch_app", "device.list_apps", "device.wait")) {
-                        config.allowComputerUse || config.allowPhoneTools
-                    } else {
-                        config.allowPhoneTools && "mcp_phone_bridge" in enabledMcpIds
-                    }
-                }
-                else -> true
             }
         }
     }
@@ -151,6 +196,10 @@ class AgentToolExecutor(
 
         val accState = AccessibilityController.refreshSystemPermissionState(appContext)
         val screenState = ScreenCaptureManager.state.value
+        val lockJson = runCatching { JSONObject(PhoneNodePowerController.getScreenAndLockState(appContext)) }.getOrDefault(JSONObject())
+        val screenOn = lockJson.optBoolean("screen_on", true)
+        val deviceLocked = lockJson.optBoolean("device_locked", false)
+        val wakeHeld = lockJson.optBoolean("wakelock_held", false)
 
         return buildString {
             appendLine(config.systemInstructions.replace("8082", port.toString()))
@@ -163,6 +212,7 @@ class AgentToolExecutor(
             appendLine("CURRENT DEVICE PERMISSION SNAPSHOT:")
             appendLine("- Accessibility UI Control: ${if (accState.isServiceBound) "ACTIVE (${accState.activePackage})" else if (accState.isEnabledInSettings) "ENABLED (waiting bind)" else "NOT GRANTED (user must enable in Settings)"}")
             appendLine("- Screen Capture Vision: ${if (screenState.isCaptureActive) "ACTIVE (${screenState.lastCaptureWidth}x${screenState.lastCaptureHeight})" else "NOT GRANTED"}")
+            appendLine("- Screen & Lock State: ${if (screenOn) "ON" else "OFF"} · ${if (deviceLocked) "LOCKED (headless only until unlocked)" else "UNLOCKED"} · WakeLock: ${if (wakeHeld) "HELD" else "OFF"}")
             appendLine("- Localhost Workspace & Preview Base: http://127.0.0.1:$port/preview/")
             appendLine()
             appendLine("ACTIVE SKILLS:")
@@ -268,6 +318,32 @@ class AgentToolExecutor(
             "device.clipboard_read" -> execClipboardRead()
             "device.clipboard_write" -> execClipboardWrite(args)
             "device.notify" -> execAppNotify(args)
+            "device.global_action" -> AccessibilityController.globalAction(args.optString("action", "back"))
+            "device.get_screen_state" -> PhoneNodePowerController.getScreenAndLockState(appContext)
+            "device.keep_awake" -> PhoneNodePowerController.acquireWakeLock(appContext, args.optInt("duration_sec", 180))
+            "device.release_awake" -> PhoneNodePowerController.releaseWakeLock()
+            "device.get_audio_state" -> PhoneNodePowerController.getAudioState(appContext)
+            "device.set_volume" -> PhoneNodePowerController.setVolume(
+                context = appContext,
+                streamName = args.optString("stream", "media"),
+                percent = args.optInt("percent", 50)
+            )
+            "device.media_control" -> PhoneNodePowerController.mediaControl(appContext, args.optString("action", "play_pause"))
+            "device.create_alarm_or_timer" -> PhoneNodePowerController.createAlarmOrTimer(
+                context = appContext,
+                mode = args.optString("mode", "alarm"),
+                hour = args.optInt("hour", 8),
+                minute = args.optInt("minute", 0),
+                durationSec = args.optInt("duration_sec", 60),
+                label = args.optString("label", "")
+            )
+            "device.compose_draft" -> PhoneNodePowerController.composeDraft(
+                context = appContext,
+                channel = args.optString("channel", "share"),
+                recipient = args.optString("recipient", ""),
+                subject = args.optString("subject", ""),
+                body = args.optString("body", "")
+            )
 
             // UI Automation tools
             "ui.get_hierarchy" -> AccessibilityController.getHierarchy(
@@ -285,6 +361,13 @@ class AgentToolExecutor(
                 text = args.optString("text", ""),
                 viewId = args.optString("view_id", "")
             )
+            "ui.double_tap" -> AccessibilityController.doubleTap(
+                x = if (args.has("x")) args.optDouble("x", -1.0).toFloat() else -1f,
+                y = if (args.has("y")) args.optDouble("y", -1.0).toFloat() else -1f,
+                text = args.optString("text", ""),
+                viewId = args.optString("view_id", ""),
+                intervalMs = args.optLong("interval_ms", 105L)
+            )
             "ui.long_press" -> AccessibilityController.longPress(
                 x = if (args.has("x")) args.optDouble("x", -1.0).toFloat() else -1f,
                 y = if (args.has("y")) args.optDouble("y", -1.0).toFloat() else -1f,
@@ -297,15 +380,33 @@ class AgentToolExecutor(
                 targetHint = args.optString("target_hint", ""),
                 viewId = args.optString("view_id", ""),
                 clearFirst = args.optBoolean("clear_first", true),
-                submit = args.optBoolean("submit", false)
+                submit = args.optBoolean("submit", false),
+                humanLike = args.optBoolean("human_like", true)
             )
+            "ui.text_action" -> AccessibilityController.textAction(args.optString("action", "paste"))
             "ui.scroll" -> AccessibilityController.scroll(args.optString("direction", "down"))
             "ui.swipe" -> AccessibilityController.swipe(
                 startX = args.optDouble("start_x", 500.0).toFloat(),
                 startY = args.optDouble("start_y", 1200.0).toFloat(),
                 endX = args.optDouble("end_x", 500.0).toFloat(),
                 endY = args.optDouble("end_y", 400.0).toFloat(),
-                durationMs = args.optLong("duration_ms", 350L)
+                durationMs = args.optLong("duration_ms", 360L),
+                curved = args.optBoolean("curved", true)
+            )
+            "ui.drag" -> AccessibilityController.dragAndDrop(
+                startX = args.optDouble("start_x", 300.0).toFloat(),
+                startY = args.optDouble("start_y", 1000.0).toFloat(),
+                endX = args.optDouble("end_x", 700.0).toFloat(),
+                endY = args.optDouble("end_y", 600.0).toFloat(),
+                holdMs = args.optLong("hold_ms", 320L),
+                moveMs = args.optLong("move_ms", 520L)
+            )
+            "ui.pinch" -> AccessibilityController.pinchZoom(
+                direction = args.optString("direction", "in"),
+                centerX = if (args.has("center_x")) args.optDouble("center_x", -1.0).toFloat() else -1f,
+                centerY = if (args.has("center_y")) args.optDouble("center_y", -1.0).toFloat() else -1f,
+                distancePx = args.optDouble("distance_px", 220.0).toFloat(),
+                durationMs = args.optLong("duration_ms", 420L)
             )
 
             // File System & Workspace tools

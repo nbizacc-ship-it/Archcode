@@ -192,6 +192,7 @@ object SafetyPolicyManager {
             "files.delete" -> "Delete file: ${args.optString("path")}"
             "files.move" -> "Move '${args.optString("source_path")}' -> '${args.optString("dest_path")}'"
             "files.rename" -> "Rename '${args.optString("path")}' -> '${args.optString("new_name")}'"
+            "device.compose_draft" -> "Open ${args.optString("channel", "share")} draft to '${args.optString("recipient").ifBlank { "chooser" }}'"
             else -> if (spec.requiresConfirmation) "Execute consequential action ${spec.canonicalName}" else null
         }
     }

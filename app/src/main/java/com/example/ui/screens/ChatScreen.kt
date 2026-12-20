@@ -65,6 +65,18 @@ import com.example.data.network.ProxyModelInfo
 import com.example.data.preferences.MessageStyle
 import com.example.data.preferences.RiceConfig
 import com.example.data.preferences.RiceWidgetId
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedButton
+import com.example.opencode.OpenCodeConnectionStatus
+import com.example.opencode.OpenCodePermissionReply
+import com.example.opencode.OpenCodeRuntimeState
+import com.example.opencode.RuntimeMode
 import com.example.proxy.ProxyRuntimeState
 import com.example.ui.AttachedRepoFile
 import com.example.ui.components.MarkdownMessageContent
@@ -99,7 +111,11 @@ fun ChatScreen(
     onDismissError: () -> Unit,
     onOpenRepos: () -> Unit,
     onOpenProxy: () -> Unit,
-    onNotify: (String) -> Unit
+    onNotify: (String) -> Unit,
+    openCodeState: OpenCodeRuntimeState = OpenCodeRuntimeState(),
+    onSelectRuntimeMode: (RuntimeMode) -> Unit = {},
+    onResolveOpenCodePermission: (OpenCodePermissionReply) -> Unit = {},
+    onOpenAgentHub: () -> Unit = {}
 ) {
     val tokens = LocalRiceTokens.current
     val shape = RoundedCornerShape(tokens.cornerRadius)
@@ -173,16 +189,82 @@ fun ChatScreen(
             IconButton(
                 onClick = onNewSession,
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .clip(shape)
                     .background(tokens.surface)
                     .border(1.dp, tokens.border, shape)
             ) {
                 Icon(Icons.Default.Add, contentDescription = "New session", tint = tokens.accent, modifier = Modifier.size(18.dp))
             }
+            var showEngineMenu by remember { mutableStateOf(false) }
+            val isOpenCodeActive = openCodeState.runtimeMode != RuntimeMode.LEGACY_ARCHCODE
+            val engineTint = when {
+                !isOpenCodeActive -> tokens.textMuted
+                openCodeState.status == OpenCodeConnectionStatus.HEALTHY -> tokens.statusGreen
+                openCodeState.status == OpenCodeConnectionStatus.ERROR -> tokens.statusRed
+                else -> tokens.statusAmber
+            }
+            Box {
+                Row(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .clip(shape)
+                        .background(if (isOpenCodeActive) engineTint.copy(alpha = 0.14f) else tokens.surface)
+                        .border(1.dp, engineTint.copy(alpha = 0.7f), shape)
+                        .clickable { showEngineMenu = true }
+                        .padding(horizontal = 8.dp)
+                        .testTag("chat_engine_switcher_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Default.Terminal, contentDescription = "Switch agent engine", tint = engineTint, modifier = Modifier.size(15.dp))
+                    Text(
+                        text = if (isOpenCodeActive) "OC" else "LEGACY",
+                        fontFamily = tokens.codeFont,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = engineTint
+                    )
+                }
+                DropdownMenu(
+                    expanded = showEngineMenu,
+                    onDismissRequest = { showEngineMenu = false }
+                ) {
+                    RuntimeMode.entries.forEach { mode ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (openCodeState.runtimeMode == mode) "✓ ${mode.label}" else mode.label,
+                                    fontFamily = tokens.codeFont,
+                                    fontSize = 12.sp
+                                )
+                            },
+                            onClick = {
+                                showEngineMenu = false
+                                onSelectRuntimeMode(mode)
+                                onNotify("Engine: ${mode.label}")
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "OpenCode Bridge & Setup →",
+                                fontFamily = tokens.codeFont,
+                                fontSize = 12.sp,
+                                color = tokens.accent
+                            )
+                        },
+                        onClick = {
+                            showEngineMenu = false
+                            onOpenAgentHub()
+                        }
+                    )
+                }
+            }
             Row(
                 modifier = Modifier
-                    .height(40.dp)
+                    .height(48.dp)
                     .clip(shape)
                     .background(tokens.surface)
                     .border(1.dp, tokens.secondaryAccent.copy(alpha = 0.7f), shape)
@@ -246,7 +328,11 @@ fun ChatScreen(
                         color = tokens.accent
                     )
                     Text(
-                        text = "Chat natively through your local proxy or switch providers anytime. Attach any file from GitHub Repos for instant code context.",
+                        text = if (openCodeState.runtimeMode != RuntimeMode.LEGACY_ARCHCODE) {
+                            "Engine: ${openCodeState.runtimeMode.label} (${openCodeState.status.label}). Workspace files created in Documents/ArchCode appear live at /preview/."
+                        } else {
+                            "Chat natively through your local proxy or switch to OpenCode V2 engine anytime. Attach any file from GitHub Repos for instant code context."
+                        },
                         fontFamily = tokens.uiFont,
                         fontSize = 13.sp,
                         color = tokens.textMuted
@@ -294,6 +380,54 @@ fun ChatScreen(
             }
         }
 
+        // OpenCode Permission Request Inline Prompt
+        if (openCodeState.runtimeMode != RuntimeMode.LEGACY_ARCHCODE) {
+            openCodeState.pendingPermission?.let { req ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .clip(shape)
+                        .background(tokens.statusAmber.copy(alpha = 0.14f))
+                        .border(1.dp, tokens.statusAmber, shape)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Default.Security, contentDescription = "Permission required", tint = tokens.statusAmber, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "OpenCode asks permission: ${req.summary}",
+                            fontFamily = tokens.codeFont,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.statusAmber
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onResolveOpenCodePermission(OpenCodePermissionReply.ONCE) },
+                            colors = ButtonDefaults.buttonColors(containerColor = tokens.statusGreen, contentColor = tokens.background),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("chat_perm_allow_once")
+                        ) { Text("Allow Once", fontFamily = tokens.codeFont, fontSize = 11.sp) }
+                        OutlinedButton(
+                            onClick = { onResolveOpenCodePermission(OpenCodePermissionReply.ALWAYS) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("chat_perm_always")
+                        ) { Text("Always", fontFamily = tokens.codeFont, fontSize = 11.sp, color = tokens.accent) }
+                        OutlinedButton(
+                            onClick = { onResolveOpenCodePermission(OpenCodePermissionReply.REJECT) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("chat_perm_reject")
+                        ) { Text("Reject", fontFamily = tokens.codeFont, fontSize = 11.sp, color = tokens.statusRed) }
+                    }
+                }
+            }
+        }
+
         // Error Banner
         if (chatError != null) {
             Row(
@@ -314,14 +448,27 @@ fun ChatScreen(
                     color = tokens.statusRed,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = {
-                    onSelectModel("sandbox_gemini", "gemini-4-hydrogen")
-                    onDismissError()
-                }) {
-                    Text("Zero-Key AI", fontFamily = tokens.codeFont, fontSize = 11.sp, color = tokens.statusGreen)
-                }
-                TextButton(onClick = onOpenProxy) {
-                    Text("Keys", fontFamily = tokens.codeFont, fontSize = 11.sp, color = tokens.accent)
+                if (openCodeState.runtimeMode != RuntimeMode.LEGACY_ARCHCODE) {
+                    TextButton(onClick = {
+                        onSelectRuntimeMode(RuntimeMode.LEGACY_ARCHCODE)
+                        onDismissError()
+                        onNotify("Switched back to Legacy ArchCode Engine")
+                    }) {
+                        Text("Use Legacy", fontFamily = tokens.codeFont, fontSize = 11.sp, color = tokens.statusGreen)
+                    }
+                    TextButton(onClick = onOpenAgentHub) {
+                        Text("OpenCode Hub", fontFamily = tokens.codeFont, fontSize = 11.sp, color = tokens.accent)
+                    }
+                } else {
+                    TextButton(onClick = {
+                        onSelectModel("sandbox_gemini", "gemini-4-hydrogen")
+                        onDismissError()
+                    }) {
+                        Text("Zero-Key AI", fontFamily = tokens.codeFont, fontSize = 11.sp, color = tokens.statusGreen)
+                    }
+                    TextButton(onClick = onOpenProxy) {
+                        Text("Keys", fontFamily = tokens.codeFont, fontSize = 11.sp, color = tokens.accent)
+                    }
                 }
                 IconButton(onClick = onDismissError, modifier = Modifier.size(32.dp)) {
                     Icon(Icons.Default.Close, contentDescription = "Dismiss error", tint = tokens.statusRed, modifier = Modifier.size(16.dp))
@@ -414,8 +561,9 @@ fun ChatScreen(
                 value = inputText,
                 onValueChange = { inputText = it },
                 placeholder = {
+                    val modeTag = if (openCodeState.runtimeMode != RuntimeMode.LEGACY_ARCHCODE) "OpenCode · " else ""
                     Text(
-                        text = "Prompt (${riceConfig.activeModelId.substringAfter("/")})...",
+                        text = "Prompt (${modeTag}${riceConfig.activeModelId.substringAfter("/")})...",
                         fontFamily = tokens.codeFont,
                         fontSize = 12.sp,
                         color = tokens.textMuted,

@@ -315,6 +315,7 @@ data class OpenCodeRuntimeState(
     val isRunningVerificationSuite: Boolean = false,
     val providerMigrationMatrix: List<OpenCodeProviderMigrationItem> = emptyList(),
     val sanitizedOpenCodeConfigJson: String = "",
+    val workspaceSyncDetail: String? = null,
     val deviceChecklist: List<DeviceChecklistItem> = defaultDeviceChecklist()
 ) {
     companion object {

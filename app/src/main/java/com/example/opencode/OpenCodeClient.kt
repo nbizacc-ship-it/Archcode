@@ -974,7 +974,7 @@ class OpenCodeClient(
     companion object {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val HEADER_SECRET_REGEX = Regex("(?i)(Authorization\\s*[:=]\\s*(Basic|Bearer)\\s+)[^\\s,;\"']+|\\b(Basic|Bearer)\\s+[A-Za-z0-9+/=._\\-]{8,}")
-        private val TOKEN_PREFIX_REGEX = Regex("\\b(nvapi-[A-Za-z0-9_\\-]+|sk-[A-Za-z0-9_\\-]{8,}|AIza[A-Za-z0-9_\\-]{10,}|gsk_[A-Za-z0-9_\\-]{8,}|csk-[A-Za-z0-9_\\-]{8,}|AQ\\.[A-Za-z0-9._\\-]{10,})")
+        private val TOKEN_PREFIX_REGEX = Regex("\\b(nvapi-[A-Za-z0-9_\\-]+|oc_sk_[A-Za-z0-9_\\-]+|sk-[A-Za-z0-9_\\-]{8,}|AIza[A-Za-z0-9_\\-]{10,}|gsk_[A-Za-z0-9_\\-]{8,}|csk-[A-Za-z0-9_\\-]{8,}|AQ\\.[A-Za-z0-9._\\-]{10,})")
         private val JSON_SECRET_FIELD_REGEX = Regex("(?i)\"(api[_-]?key|password|secret|token|authorization|OPENCODE_SERVER_PASSWORD)\"\\s*:\\s*\"[^\"]*\"")
 
         fun sanitizeResponseText(raw: String, maxLen: Int = 360): String {

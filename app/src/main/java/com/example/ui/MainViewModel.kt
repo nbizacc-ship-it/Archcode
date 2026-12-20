@@ -43,6 +43,7 @@ import com.example.data.network.StreamChunkEvent
 import com.example.data.preferences.RiceConfig
 import com.example.data.preferences.RicePreferencesRepository
 import com.example.data.preferences.RicePreset
+import com.example.opencode.OpenCodeChatAdapter
 import com.example.opencode.OpenCodePermissionReply
 import com.example.opencode.OpenCodeRuntimeManager
 import com.example.opencode.OpenCodeRuntimeState
@@ -97,6 +98,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val agentRepo = AgentRepository(application)
     private val mcpClient = McpClientManager()
     private val openCodeManager = OpenCodeRuntimeManager(application)
+    private val openCodeChatAdapter = OpenCodeChatAdapter(openCodeManager)
 
     val riceConfig: StateFlow<RiceConfig> = riceRepo.riceConfigFlow.stateIn(
         viewModelScope,
@@ -387,8 +389,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopStreaming() {
+        val activeSid = _activeSessionId.value
+        val activeMode = RuntimeMode.fromId(riceConfig.value.runtimeModeId)
         streamJob?.cancel()
         streamJob = null
+        if (activeMode != RuntimeMode.LEGACY_ARCHCODE && !activeSid.isNullOrBlank()) {
+            viewModelScope.launch {
+                openCodeChatAdapter.interruptActiveTurn(activeSid)
+            }
+        }
+        val partialText = _streamingText.value
+        val partialThinking = _streamingThinking.value
+        if (activeMode != RuntimeMode.LEGACY_ARCHCODE && !activeSid.isNullOrBlank() &&
+            (partialText.isNotBlank() || partialThinking.isNotBlank())
+        ) {
+            val cfg = riceConfig.value
+            viewModelScope.launch {
+                db.chatDao().upsertMessage(
+                    ChatMessageEntity(
+                        id = "msg_${UUID.randomUUID().toString().take(10)}",
+                        sessionId = activeSid,
+                        role = "assistant",
+                        content = partialText.ifBlank { "[Interrupted]" },
+                        thinkingText = partialThinking,
+                        modelUsed = "${cfg.activeProviderId}/${cfg.activeModelId}"
+                    )
+                )
+            }
+        }
+        _streamingText.value = ""
+        _streamingThinking.value = ""
         _isStreaming.value = false
     }
 
@@ -413,6 +443,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val sid = _activeSessionId.value ?: return
         val cfg = riceConfig.value
+        val activeRuntimeMode = RuntimeMode.fromId(cfg.runtimeModeId)
         val attachments = _pendingAttachments.value
         _pendingAttachments.value = emptyList()
         _chatError.value = null
@@ -440,7 +471,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         streamJob = viewModelScope.launch {
-            // Auto-start embedded local proxy if user sends a message while stopped
+            // Auto-start embedded local proxy (serves both Legacy Engine and OpenCode's archcode-proxy LLM gateway)
             if (!cfg.useExternalServer && proxyState.value.status != ProxyStatus.RUNNING) {
                 startLocalProxy()
                 var waited = 0
@@ -460,7 +491,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             db.chatDao().upsertMessage(userMsg)
 
-            // Update session title if first message
             val session = db.chatDao().getSession(sid)
             val historyMsgs = db.chatDao().getMessagesOnce(sid)
             if (session != null && historyMsgs.size <= 1) {
@@ -472,16 +502,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
+            _isStreaming.value = true
+            _streamingText.value = ""
+            _streamingThinking.value = ""
+
+            if (activeRuntimeMode != RuntimeMode.LEGACY_ARCHCODE) {
+                if (openCodeManager.isLegacyTaskBlockingOpenCode()) {
+                    _chatError.value = "Legacy Computer Use task is running. Stop it before sending OpenCode chat turns."
+                    _isStreaming.value = false
+                    return@launch
+                }
+
+                val currentProviders = db.providerConfigDao().getAllOnce()
+                val currentAgentCfg = agentRepo.getConfigOnce()
+                openCodeManager.syncWorkspaceConfigSuspend(
+                    providers = currentProviders,
+                    agentConfig = currentAgentCfg,
+                    proxyPort = cfg.proxyPort
+                )
+
+                val outcome = openCodeChatAdapter.executeChatTurn(
+                    archCodeSessionId = sid,
+                    sessionTitle = session?.title ?: trimmed.take(38),
+                    promptText = userPromptWithContext,
+                    providerId = cfg.activeProviderId,
+                    modelId = cfg.activeModelId,
+                    directory = openCodeState.value.termuxCheck.sharedWorkspacePath,
+                    onTextDelta = { delta -> _streamingText.update { it + delta } },
+                    onThinkingDelta = { delta -> _streamingThinking.update { it + delta } },
+                    onError = { errMsg -> _chatError.value = errMsg }
+                )
+
+                val finalText = outcome.assistantText.ifBlank { _streamingText.value }
+                val finalThinking = outcome.thinkingTrace.ifBlank { _streamingThinking.value }
+                if (finalText.isNotBlank() || finalThinking.isNotBlank()) {
+                    db.chatDao().upsertMessage(
+                        ChatMessageEntity(
+                            id = "msg_${UUID.randomUUID().toString().take(10)}",
+                            sessionId = sid,
+                            role = "assistant",
+                            content = finalText.ifBlank { "[OpenCode finished without text output]" },
+                            thinkingText = finalThinking,
+                            modelUsed = "opencode:$selectedModelSpec"
+                        )
+                    )
+                }
+                if (outcome.errorMessage != null) {
+                    _chatError.value = outcome.errorMessage
+                }
+                refreshWorkspaceFiles()
+                _streamingText.value = ""
+                _streamingThinking.value = ""
+                _isStreaming.value = false
+                return@launch
+            }
+
             val turns = historyMsgs.map { m ->
                 SimpleChatTurn(
                     role = m.role,
                     content = if (m.id == userMsg.id) userPromptWithContext else m.content
                 )
             }
-
-            _isStreaming.value = true
-            _streamingText.value = ""
-            _streamingThinking.value = ""
 
             var finalTokensIn = 0
             var finalTokensOut = 0
@@ -526,6 +607,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (streamErr != null) {
                 _chatError.value = streamErr
             }
+            refreshWorkspaceFiles()
             _streamingText.value = ""
             _streamingThinking.value = ""
             _isStreaming.value = false
@@ -1035,6 +1117,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun runAllOpenCodeDeviceTests() {
         openCodeManager.runAllDeviceVerificationTests()
+    }
+
+    fun syncOpenCodeWorkspace(onNotify: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            val res = openCodeManager.syncWorkspaceConfigSuspend(
+                providers = db.providerConfigDao().getAllOnce(),
+                agentConfig = agentRepo.getConfigOnce(),
+                proxyPort = riceConfig.value.proxyPort
+            )
+            onNotify(res.detail)
+        }
     }
 
     fun openCodeVerificationReport(): String = openCodeManager.buildVerificationReportText()

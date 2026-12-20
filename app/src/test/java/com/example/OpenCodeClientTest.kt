@@ -1,7 +1,11 @@
 package com.example
 
+import com.example.agent.AgentConfig
+import com.example.agent.McpServerConfig
+import com.example.data.local.DefaultRepoSeed
 import com.example.opencode.DeviceVerificationStatus
 import com.example.opencode.OpenCodeApiFlavor
+import com.example.opencode.OpenCodeChatAdapter
 import com.example.opencode.OpenCodeClient
 import com.example.opencode.OpenCodeClientException
 import com.example.opencode.OpenCodeEvent
@@ -10,6 +14,7 @@ import com.example.opencode.OpenCodePermissionRequest
 import com.example.opencode.OpenCodePinnedRelease
 import com.example.opencode.OpenCodeProviderMatrix
 import com.example.opencode.OpenCodeRuntimeManager
+import com.example.opencode.OpenCodeWorkspaceSync
 import com.example.opencode.RuntimeMode
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.flow.take
@@ -493,19 +498,23 @@ class OpenCodeClientTest {
         assertTrue(matrix.any { it.id == "sandbox_gemini" && it.zeroKeyPreserved })
         assertTrue(matrix.any { it.id == "pollinations" && it.zeroKeyPreserved })
         assertTrue(matrix.any { it.id == "openrouter" && !it.zeroKeyPreserved && it.openCodeConfigCompatible })
+        assertTrue(matrix.any { it.id == "opencode_zen" && it.mappedOpenCodeId == "opencode" && it.openCodeConfigCompatible })
         assertTrue(matrix.any { it.id == "nvidia_nim" && it.openCodeConfigCompatible })
         assertTrue(matrix.any { it.id == "groq" && it.openCodeConfigCompatible })
 
         val sanitizedConfig = OpenCodeProviderMatrix.buildSanitizedOpenCodeConfig(emptyList())
         assertTrue(sanitizedConfig.contains("@ai-sdk/openai-compatible"))
         assertTrue(sanitizedConfig.contains("{env:OPENROUTER_API_KEY}"))
+        assertTrue(sanitizedConfig.contains("{env:OPENCODE_API_KEY}"))
         assertTrue(sanitizedConfig.contains("\"apiKey\": \"zero-key\""))
         assertFalse(sanitizedConfig.contains("nvapi-"))
+        assertFalse(sanitizedConfig.contains("oc_sk_"))
 
         val redacted = OpenCodeClient.sanitizeResponseText(
-            """{"Authorization":"Basic dXNlcjpzZWNyZXQ=","apiKey":"nvapi-supersecret123","password":"my-pw","note":"Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig"}"""
+            """{"Authorization":"Basic dXNlcjpzZWNyZXQ=","apiKey":"nvapi-supersecret123","zen":"oc_sk_secret987654","password":"my-pw","note":"Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig"}"""
         )
         assertFalse(redacted.contains("nvapi-supersecret123"))
+        assertFalse(redacted.contains("oc_sk_secret987654"))
         assertFalse(redacted.contains("my-pw"))
         assertFalse(redacted.contains("dXNlcjpzZWNyZXQ"))
         assertFalse(redacted.contains("eyJhbGciOiJIUzI1NiJ9"))
@@ -600,5 +609,125 @@ class OpenCodeClientTest {
         assertEquals(DeviceVerificationStatus.PASS, t6.status)
         assertEquals(DeviceVerificationStatus.PASS, t7.status)
         assertEquals(DeviceVerificationStatus.PASS, t8.status)
+    }
+
+    @Test
+    fun workspaceSyncGeneratesSecretFreeOpenCodeConfigAndAgentsMd() {
+        val providersWithSecrets = DefaultRepoSeed.defaultProviders().map { p ->
+            when (p.id) {
+                "nvidia_nim" -> p.copy(apiKey = "nvapi-SUPERSECRETKEY12345")
+                "openrouter" -> p.copy(apiKey = "sk-or-v1-SECRET999")
+                "opencode_zen" -> p.copy(apiKey = "oc_sk_TESTSECRET999")
+                else -> p
+            }
+        }
+        val agentConfig = AgentConfig(
+            systemInstructions = "Build interactive apps cleanly.",
+            mcpServers = AgentConfig().mcpServers + McpServerConfig(
+                id = "custom_docs",
+                name = "Docs MCP",
+                sourceRepo = "Remote",
+                url = "https://mcp.example.com/sse",
+                description = "Docs endpoint",
+                isBuiltIn = false,
+                isEnabled = true
+            )
+        )
+
+        val json = OpenCodeWorkspaceSync.buildWorkspaceOpenCodeConfig(
+            providers = providersWithSecrets,
+            agentConfig = agentConfig,
+            proxyPort = 8082
+        )
+        assertTrue(json.contains("\"archcode-proxy\""))
+        assertTrue(json.contains("http://127.0.0.1:8082/v1/llm"))
+        assertTrue(json.contains("sandbox_gemini/gemini-4-hydrogen"))
+        assertTrue(json.contains("pollinations/openai-fast"))
+        assertTrue(json.contains("opencode_zen/"))
+        assertTrue(json.contains("https://opencode.ai/zen/v1"))
+        assertTrue(json.contains("{env:OPENCODE_API_KEY}"))
+        assertTrue(json.contains("nvidia_nim/"))
+        assertTrue(json.contains("https://mcp.example.com/sse"))
+        assertFalse(json.contains("nvapi-SUPERSECRETKEY12345"))
+        assertFalse(json.contains("sk-or-v1-SECRET999"))
+        assertFalse(json.contains("oc_sk_TESTSECRET999"))
+
+        val agentsMd = OpenCodeWorkspaceSync.buildAgentsMd(agentConfig, 8082)
+        assertTrue(agentsMd.contains("http://127.0.0.1:8082/preview/"))
+        assertTrue(agentsMd.contains("Build interactive apps cleanly."))
+
+        val syncResult = runBlocking {
+            OpenCodeWorkspaceSync.syncToSharedWorkspace(
+                sharedPath = tempWorkspaceDir.absolutePath,
+                safController = null,
+                providers = providersWithSecrets,
+                agentConfig = agentConfig,
+                proxyPort = 8082
+            )
+        }
+        assertTrue(syncResult.ok)
+        assertTrue(File(tempWorkspaceDir, "opencode.json").exists())
+        assertTrue(File(tempWorkspaceDir, "AGENTS.md").exists())
+    }
+
+    @Test
+    fun chatAdapterRoutesTurnsReusesSessionsStreamsDeltasAndInterrupts() = runBlocking {
+        val manager = OpenCodeRuntimeManager(context = null, initialBaseUrl = "http://127.0.0.1:$port")
+        manager.setServerPassword(expectedPassword)
+        val adapter = OpenCodeChatAdapter(manager)
+
+        val mappedGemini = adapter.mapModelRef("sandbox_gemini", "gemini-4-hydrogen", emptyList())
+        assertEquals("archcode-proxy", mappedGemini.providerID)
+        assertEquals("sandbox_gemini/gemini-4-hydrogen", mappedGemini.modelID)
+
+        val mappedNim = adapter.mapModelRef("nvidia_nim", "meta/llama-3.1-70b-instruct", emptyList())
+        assertEquals("archcode-proxy", mappedNim.providerID)
+        assertEquals("nvidia_nim/meta/llama-3.1-70b-instruct", mappedNim.modelID)
+
+        val textDeltas = StringBuilder()
+        val thinkingDeltas = StringBuilder()
+        val errors = mutableListOf<String>()
+
+        val turn1 = adapter.executeChatTurn(
+            archCodeSessionId = "arch_sess_1",
+            sessionTitle = "Chat Turn 1",
+            promptText = "Create hello.txt",
+            providerId = "sandbox_gemini",
+            modelId = "gemini-4-hydrogen",
+            directory = tempWorkspaceDir.absolutePath,
+            onTextDelta = { textDeltas.append(it) },
+            onThinkingDelta = { thinkingDeltas.append(it) },
+            onError = { errors.add(it) }
+        )
+        assertEquals("ses_v2_01", turn1.openCodeSessionId)
+        assertNull(turn1.errorMessage)
+        assertTrue(turn1.assistantText.contains("Completed task"))
+        assertTrue(turn1.toolCalls.contains("write"))
+        assertTrue(textDeltas.toString().contains("Hello from V2"))
+        assertTrue(thinkingDeltas.toString().contains("[tool:write]"))
+        assertEquals(1, sessionCreateCount.get())
+        assertEquals(1, promptSubmitCount.get())
+
+        // Second turn in the same ArchCode session must reuse the existing OpenCode session
+        val turn2 = adapter.executeChatTurn(
+            archCodeSessionId = "arch_sess_1",
+            sessionTitle = "Chat Turn 2",
+            promptText = "Read hello.txt",
+            providerId = "pollinations",
+            modelId = "openai-fast",
+            directory = tempWorkspaceDir.absolutePath,
+            onTextDelta = {},
+            onThinkingDelta = {},
+            onError = { errors.add(it) }
+        )
+        assertEquals("ses_v2_01", turn2.openCodeSessionId)
+        assertEquals(1, sessionCreateCount.get())
+        assertEquals(2, promptSubmitCount.get())
+
+        sessionBusyOnNextInterrupt.set(true)
+        val intRes = adapter.interruptActiveTurn("arch_sess_1").getOrThrow()
+        assertTrue(intRes.interrupted)
+        assertEquals("POST /api/session/ses_v2_01/interrupt", intRes.routeUsed)
+        assertEquals(0, abortRouteCallCount.get())
     }
 }

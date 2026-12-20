@@ -79,6 +79,7 @@ fun OpenCodeBridgePanel(
     verificationReportText: String,
     onResolvePermission: (OpenCodePermissionReply) -> Unit,
     onToggleChecklist: (String, Boolean) -> Unit,
+    onSyncWorkspace: () -> Unit = {},
     onNotify: (String) -> Unit
 ) {
     val tokens = LocalRiceTokens.current
@@ -108,7 +109,7 @@ fun OpenCodeBridgePanel(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "OPENCODE V2 BRIDGE // PHASE 1C.2 VERIFY",
+                        text = "OPENCODE V2 BRIDGE // ENGINE & SYNC",
                         fontFamily = tokens.codeFont,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold,
@@ -153,7 +154,7 @@ fun OpenCodeBridgePanel(
                     .padding(10.dp)
             ) {
                 Text(
-                    text = "Legacy ArchCode Engine remains active primary until real-device Phase 1C.2 & Phase 2 acceptance tests pass. Keep v2.3.2 pinned until Android runtime is verified.",
+                    text = "Select OpenCode Local/Remote to route Chat through OpenCode V2 (v2.3.2) via ArchCode's /v1/llm zero-key & BYOK proxy. Legacy ArchCode Engine stays ready as 1-tap fallback.",
                     fontFamily = tokens.uiFont,
                     fontSize = 11.5.sp,
                     color = tokens.textPrimary
@@ -308,6 +309,28 @@ fun OpenCodeBridgePanel(
                 Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Launch opencode serve in Termux", fontFamily = tokens.codeFont, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+
+            OutlinedButton(
+                onClick = onSyncWorkspace,
+                shape = shape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("sync_opencode_workspace_button")
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = tokens.secondaryAccent)
+                Spacer(Modifier.width(6.dp))
+                Text("Sync opencode.json & AGENTS.md to Workspace", fontFamily = tokens.codeFont, fontSize = 11.sp, color = tokens.secondaryAccent)
+            }
+
+            state.workspaceSyncDetail?.let { syncInfo ->
+                Text(
+                    text = "Workspace Sync: $syncInfo",
+                    fontFamily = tokens.codeFont,
+                    fontSize = 10.5.sp,
+                    color = tokens.statusGreen
+                )
             }
         }
 
