@@ -51,11 +51,23 @@ class RepoProviderSyncService(context: Context) {
                 if (existing == null) {
                     db.providerConfigDao().upsert(applyBuildConfigSecrets(seed))
                 } else {
-                    val mergedCsv = mergeModelCsv(existing.availableModelsCsv, seed.availableModelsCsv)
+                    val cleanedExisting = filterRetiredModels(seed.id, existing.availableModelsCsv)
+                    val mergedCsv = mergeModelCsv(seed.availableModelsCsv, cleanedExisting)
+                    val migratedDefault = if (isRetiredModel(seed.id, existing.defaultModelId) || existing.defaultModelId.isBlank()) {
+                        seed.defaultModelId
+                    } else {
+                        existing.defaultModelId
+                    }
                     val withSecret = applyBuildConfigSecrets(existing)
-                    if (withSecret.apiKey != existing.apiKey || mergedCsv != existing.availableModelsCsv || existing.signupHint != seed.signupHint) {
+                    if (
+                        withSecret.apiKey != existing.apiKey ||
+                        mergedCsv != existing.availableModelsCsv ||
+                        migratedDefault != existing.defaultModelId ||
+                        existing.signupHint != seed.signupHint
+                    ) {
                         db.providerConfigDao().upsert(
                             withSecret.copy(
+                                defaultModelId = migratedDefault,
                                 availableModelsCsv = mergedCsv,
                                 signupHint = seed.signupHint,
                                 isFreeTier = seed.isFreeTier
@@ -76,12 +88,18 @@ class RepoProviderSyncService(context: Context) {
         val baseProviders = DefaultRepoSeed.defaultProviders().map { seed ->
             val saved = existingMap[seed.id]
             val merged = if (saved != null) {
+                val cleanedSaved = filterRetiredModels(seed.id, saved.availableModelsCsv)
+                val migratedDefault = if (isRetiredModel(seed.id, saved.defaultModelId) || saved.defaultModelId.isBlank()) {
+                    seed.defaultModelId
+                } else {
+                    saved.defaultModelId
+                }
                 seed.copy(
                     apiKey = saved.apiKey,
                     isEnabled = saved.isEnabled,
-                    defaultModelId = saved.defaultModelId,
+                    defaultModelId = migratedDefault,
                     mappedTier = saved.mappedTier,
-                    availableModelsCsv = mergeModelCsv(saved.availableModelsCsv, seed.availableModelsCsv)
+                    availableModelsCsv = mergeModelCsv(seed.availableModelsCsv, cleanedSaved)
                 )
             } else {
                 seed
@@ -130,7 +148,7 @@ class RepoProviderSyncService(context: Context) {
                         val freeIds = mutableListOf("openrouter/free")
                         for (i in 0 until data.length()) {
                             val id = data.optJSONObject(i)?.optString("id").orEmpty().trim()
-                            if (id.endsWith(":free") && id !in freeIds) {
+                            if (id.endsWith(":free") && !isRetiredModel("openrouter", id) && isChatCandidateModel(id) && id !in freeIds) {
                                 freeIds.add(id)
                             }
                         }
@@ -211,12 +229,13 @@ class RepoProviderSyncService(context: Context) {
                             val allIds = mutableListOf<String>()
                             for (i in 0 until data.length()) {
                                 val id = data.optJSONObject(i)?.optString("id").orEmpty().trim()
-                                if (id.isNotEmpty()) allIds.add(id)
+                                if (id.isNotEmpty() && !isRetiredModel("opencode_zen", id) && isChatCandidateModel(id)) {
+                                    allIds.add(id)
+                                }
                             }
                             val freeFirst = allIds.sortedByDescending { id ->
                                 id.contains("free", ignoreCase = true) ||
                                     id == "big-pickle" ||
-                                    id == "grok-code" ||
                                     id.contains("flash", ignoreCase = true)
                             }.distinct().take(24)
                             if (freeFirst.isNotEmpty()) {
@@ -257,7 +276,7 @@ class RepoProviderSyncService(context: Context) {
                     val liveIds = buildList {
                         for (i in 0 until data.length()) {
                             val id = data.optJSONObject(i)?.optString("id").orEmpty().trim()
-                            if (id.isNotEmpty() && isChatCandidateModel(id)) add(id)
+                            if (id.isNotEmpty() && isChatCandidateModel(id) && !isRetiredModel(pid, id)) add(id)
                         }
                     }.distinct().take(28)
                     if (liveIds.isNotEmpty()) {
@@ -297,8 +316,81 @@ class RepoProviderSyncService(context: Context) {
     companion object {
         private val NON_CHAT_MARKERS = listOf(
             "whisper", "tts", "orpheus", "embedding", "embed-", "rerank", "guard", "safeguard",
-            "imagen", "veo", "aqa", "moderation", "audio-"
+            "imagen", "veo", "aqa", "moderation", "audio-", "lyria", "robotics", "jev-"
         )
+
+        private val GLOBAL_RETIRED_EXACT = setOf(
+            // DeepSeek retired legacy aliases
+            "deepseek-chat",
+            "deepseek-reasoner",
+            // Mistral deprecated / retired coding & medium endpoints
+            "codestral-latest",
+            "codestral-2508",
+            "devstral-small-2505",
+            "devstral-2512",
+            "devstral-latest",
+            "devstral-medium-latest",
+            "mistral-medium-3.5",
+            "mistral-medium-3-5-26-04",
+            "mistral-medium-latest",
+            // Groq decommissioned
+            "qwen/qwen3-32b",
+            "groq/compound",
+            "groq/compound-mini",
+            "llama-3.2-11b-vision-preview",
+            // Google retired / rerouted legacy models
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+            "gemini-4-argon",
+            "gemini-3.1-flash-lite-preview",
+            "gemma-3-27b-it",
+            "gemma-3-12b-it",
+            "lyria-realtime-exp",
+            // OpenRouter rotated/discontinued :free IDs
+            "google/gemma-3-27b-it:free",
+            "deepseek/deepseek-chat-v3-0324:free",
+            "mistralai/mistral-small-3.1-24b-instruct:free",
+            "meta-llama/llama-3.3-70b-instruct:free",
+            // OpenCode Zen rotated free entries
+            "mimo-v2.5-free",
+            "minimax-m2.5-free",
+            "glm-4.7-free",
+            "nemotron-3-ultra-free",
+            "grok-code",
+            // Cerebras / legacy general retired entries
+            "qwen-3-32b",
+            "qwen-3-235b-a22b-instruct-2507",
+            "qwen-3-235b-a22b-thinking-2507",
+            "qwen-3-coder-480b",
+            "zai-glm-4.6",
+            "zai-glm-4.7",
+            // Stale 2024/2025 NIM & Ollama defaults
+            "qwen/qwen2.5-coder-32b-instruct",
+            "meta/llama-3.3-70b-instruct",
+            "qwen2.5-coder:7b",
+            "deepseek-coder-v2:16b",
+            "llama3.2:3b"
+        )
+
+        private val PROVIDER_RETIRED_EXACT: Map<String, Set<String>> = mapOf(
+            "cerebras" to setOf("llama-3.3-70b", "llama3.1-8b", "gemma-4-31b")
+        )
+
+        fun isRetiredModel(providerId: String, modelId: String): Boolean {
+            val lower = modelId.trim().lowercase()
+            if (lower.isEmpty()) return true
+            if (lower in GLOBAL_RETIRED_EXACT) return true
+            if (PROVIDER_RETIRED_EXACT[providerId.lowercase()]?.contains(lower) == true) return true
+            return false
+        }
+
+        fun filterRetiredModels(providerId: String, csv: String): String {
+            return csv.split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !isRetiredModel(providerId, it) && isChatCandidateModel(it) }
+                .distinct()
+                .joinToString(",")
+        }
 
         fun isChatCandidateModel(modelId: String): Boolean {
             val lower = modelId.lowercase()

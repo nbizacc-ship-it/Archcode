@@ -57,24 +57,25 @@ fun MythicSaturnWidget(telemetry: WidgetTelemetry) {
             }
         }
 
-        val cx = w * 0.50f
-        val cy = h * 0.52f
-        val tilt = 0.36f // iconic diagonal tilt matching reference
+        val cx = w * 0.50f + sin(t * 0.55f) * 2.2f
+        val cy = h * 0.52f + cos(t * 0.72f) * 1.4f
+        val tilt = 0.34f + sin(t * 0.58f) * 0.14f // dramatic live axial wobble!
         val cosT = cos(tilt)
         val sinT = sin(tilt)
 
-        // Light coming from upper-left-front
-        val lx = -0.58f
-        val ly = -0.44f
+        // Orbiting key light shifts smoothly across the storm clouds
+        val lightPhase = t * 0.48f
+        val lx = -0.58f + sin(lightPhase) * 0.24f
+        val ly = -0.44f + cos(lightPhase * 0.7f) * 0.10f
         val lz = 0.68f
 
         val planetR = 12.2f
         val ringInner = 15.8f
-        val ringOuter = 30.8f
+        val ringOuter = 31.2f
 
-        // Sphere shading (planet body)
+        // Sphere shading (planet body with visibly rotating storm bands + Great Spot!)
         for (py in 0 until h) {
-            val dy = (py - cy) * 1.66f // compensate tall monospace cell aspect
+            val dy = (py - cy) * 1.66f
             for (px in 0 until w) {
                 val dx = px - cx
                 val rx = dx * cosT + dy * sinT
@@ -85,39 +86,42 @@ fun MythicSaturnWidget(telemetry: WidgetTelemetry) {
                     val nx = rx / planetR
                     val ny = ry / planetR
 
-                    // Atmospheric bands + slight swirl
-                    val band = sin(ny * 10.5f + sin(nx * 2.5f + t * 0.45f) * 0.4f) * 0.5f + 0.5f
-                    val band2 = cos(ny * 21f - t * 0.25f) * 0.5f + 0.5f
+                    val lon = kotlin.math.atan2(nx, nz) + t * 1.15f
+                    val band = sin(ny * 10.5f + sin(lon * 2.0f) * 0.45f) * 0.5f + 0.5f
+                    val band2 = cos(ny * 21f + lon * 1.5f) * 0.5f + 0.5f
+                    // Orbiting glowing Great Storm Spot!
+                    val spotLon = ((lon + Math.PI.toFloat()) % (2f * Math.PI.toFloat())) - Math.PI.toFloat()
+                    val spotD = ((spotLon - 0.1f) * (spotLon - 0.1f)) * 4.5f + ((ny - 0.18f) * (ny - 0.18f)) * 28f
+                    val spotBoost = exp(-spotD * 2.6f) * 0.65f
+
                     val lambert = (nx * lx + ny * ly + nz * lz).coerceIn(0f, 1f)
-                    val lit = (0.14f + 0.86f * lambert * (0.72f + 0.28f * band)).coerceIn(0f, 1f)
+                    val lit = (0.14f + 0.86f * lambert * (0.68f + 0.32f * band) + spotBoost).coerceIn(0f, 1f)
                     val rim = (1f - nz)
                     val color = exactGradient(
-                        (lit * 0.82f + band2 * 0.14f).coerceIn(0f, 1f),
-                        rgb(38, 18, 52),     // shadow violet
-                        rgb(165, 72, 108),   // rose terminator
-                        rgb(235, 138, 72),   // amber band
-                        rgb(254, 212, 102),  // golden midtone
-                        rgb(255, 248, 210)   // cream highlight
+                        (lit * 0.80f + band2 * 0.14f + spotBoost * 0.2f).coerceIn(0f, 1f),
+                        rgb(38, 18, 52),
+                        rgb(165, 72, 108),
+                        rgb(235, 138, 72),
+                        rgb(254, 212, 102),
+                        rgb(255, 248, 210)
                     )
-                    val edgeTint = if (rim > 0.72f && lambert > 0.25f) {
-                        blendRgb(color, rgb(255, 224, 245), (rim - 0.72f) * 1.4f)
+                    val edgeTint = if (rim > 0.70f && lambert > 0.22f) {
+                        blendRgb(color, rgb(255, 224, 245), (rim - 0.70f) * 1.5f)
                     } else color
 
                     val chIdx = (lit * (glyphs.length - 1)).toInt().coerceIn(0, glyphs.length - 1)
-                    plot(px, py, glyphs[chIdx], edgeTint, z = nz, bloom = if (lit > 0.58f) lit * 0.85f else 0.18f)
+                    plot(px, py, glyphs[chIdx], edgeTint, z = nz, bloom = if (lit > 0.52f) lit * 0.90f else 0.18f)
                 }
             }
         }
 
-        // Elliptical tilted phosphor rings (front & back depth-tested properly)
+        // Elliptical tilted phosphor rings visibly swirling with bright orbiting dust chunks!
         val ringSteps = 440
         val radSteps = 32
         for (ri in 0..radSteps) {
             val frac = ri.toFloat() / radSteps
             val rad = ringInner + (ringOuter - ringInner) * frac
-            // Cassini division gap
             if (frac in 0.56f..0.64f) continue
-            // Subtle inner gap
             if (frac in 0.19f..0.22f) continue
 
             val ringDensity = when {
@@ -127,11 +131,13 @@ fun MythicSaturnWidget(telemetry: WidgetTelemetry) {
                 else -> 0.62f * (1f - (frac - 0.76f) / 0.24f) + 0.25f
             }
 
+            // Keplerian differential spin (inner rings orbit faster!)
+            val spinSpeed = 0.85f - frac * 0.42f
             for (ai in 0 until ringSteps) {
-                val a = (ai.toFloat() / ringSteps) * (2f * Math.PI.toFloat()) + t * 0.18f
+                val a = (ai.toFloat() / ringSteps) * (2f * Math.PI.toFloat()) + t * spinSpeed
                 val ux = cos(a) * rad
-                val uy = sin(a) * rad * 0.34f // perspective foreshortening of ring plane
-                val uz = sin(a) * 1.2f        // > 0 means in front of planet
+                val uy = sin(a) * rad * (0.34f + sin(t * 0.58f) * 0.04f)
+                val uz = sin(a) * 1.2f
 
                 val wx = ux * cosT - uy * sinT
                 val wy = ux * sinT + uy * cosT
@@ -139,25 +145,25 @@ fun MythicSaturnWidget(telemetry: WidgetTelemetry) {
                 val py = (cy + wy / 1.66f).toInt()
                 if (px !in 0 until w || py !in 0 until h) continue
 
-                // Planet shadow cone cast on back-right ring
                 var shadow = 1f
                 if (uz < 0f && ux > 1.5f && abs(uy) < planetR * 0.52f) {
-                    shadow = 0.20f
+                    shadow = 0.18f
                 }
 
-                val shimmer = 0.84f + 0.16f * sin(a * 9f + frac * 18f - t * 2.1f)
+                val cometPacket = exp(-(((ai % 62) - 31) * ((ai % 62) - 31)) / 24f) * 0.32f
+                val shimmer = 0.78f + 0.22f * sin(a * 9f + frac * 18f - t * 3.2f) + cometPacket
                 val b = (ringDensity * shadow * shimmer).coerceIn(0.08f, 1f)
                 if (b < 0.14f) continue
 
                 val col = exactGradient(
                     frac,
-                    rgb(255, 240, 175), // bright inner cream-gold
-                    rgb(251, 191, 90),  // warm amber
-                    rgb(244, 155, 190), // soft pink-gold dust
-                    rgb(186, 155, 252), // violet outer halo
-                    rgb(255, 250, 232)  // icy white edge
+                    rgb(255, 240, 175),
+                    rgb(251, 191, 90),
+                    rgb(244, 155, 190),
+                    rgb(186, 155, 252),
+                    rgb(255, 250, 232)
                 )
-                val litCol = scaleRgb(col, 0.35f + 0.85f * b)
+                val litCol = scaleRgb(col, 0.35f + 0.90f * b)
                 val glyph = when {
                     b > 0.86f -> '@'
                     b > 0.72f -> '%'
@@ -168,8 +174,24 @@ fun MythicSaturnWidget(telemetry: WidgetTelemetry) {
                     else -> ':'
                 }
                 val depthZ = if (uz > 0f) 2f + uz else -2f + uz
-                plot(px, py, glyph, litCol, z = depthZ, bloom = if (b > 0.50f) b * 0.9f else 0.12f)
+                plot(px, py, glyph, litCol, z = depthZ, bloom = if (b > 0.48f) b * 0.95f else 0.12f)
             }
+        }
+
+        // Orbiting glowing shepherd moonlet racing around the outer ring!
+        val moonAng = t * 1.45f
+        val mx = cos(moonAng) * (ringOuter + 3.2f)
+        val my = sin(moonAng) * (ringOuter + 3.2f) * 0.36f
+        val mz = sin(moonAng)
+        val mpx = (cx + mx * cosT - my * sinT).toInt()
+        val mpy = (cy + (mx * sinT + my * cosT) / 1.66f).toInt()
+        plot(mpx, mpy, 'O', rgb(255, 252, 224), z = if (mz > 0f) 10f else -5f, bloom = 1.2f)
+        // Moonlet spark trail
+        for (tr in 1..6) {
+            val ta = moonAng - tr * 0.08f
+            val tx = cos(ta) * (ringOuter + 3.2f)
+            val ty = sin(ta) * (ringOuter + 3.2f) * 0.36f
+            plot((cx + tx * cosT - ty * sinT).toInt(), (cy + (tx * sinT + ty * cosT) / 1.66f).toInt(), if (tr < 3) '+' else '.', scaleRgb(rgb(253, 224, 71), 1f - tr / 7f), z = if (mz > 0f) 9f else -6f, bloom = 0.6f * (1f - tr / 7f))
         }
     }
 }
@@ -200,48 +222,54 @@ fun MythicWavesWidget(telemetry: WidgetTelemetry) {
                 cellAspect = 0.62f,
                 bloomStrength = 1.15f
             ) { w, h ->
+                val tideSurge = sin(t * 1.45f) * 0.14f // dramatic rushing wave in & out!
                 for (y in 0 until h) {
                     val yn = y.toFloat() / h
                     for (x in 0 until w) {
                         val xn = x.toFloat() / w
-                        // Diagonal shoreline running bottom-left -> top-right
-                        val diag = xn - (0.78f - yn * 0.56f)
-                        val swell = sin(yn * 11f - t * 2.2f + xn * 2.5f) * 0.055f +
-                            sin(yn * 21f + t * 1.6f) * 0.025f
-                        val turb = fbm(xn * 5.5f + t * 0.55f, yn * 4.5f - t * 0.35f) * 0.18f
-                        val edge = diag - swell - (turb - 0.09f) * 0.6f
+                        val diag = xn - (0.76f - yn * 0.54f + tideSurge)
+                        val swell = sin(yn * 11f - t * 3.8f + xn * 3.2f) * 0.068f +
+                            sin(yn * 21f + t * 2.4f) * 0.032f
+                        val turb = fbm(xn * 5.5f + t * 1.15f, yn * 4.5f - t * 0.78f) * 0.21f
+                        val edge = diag - swell - (turb - 0.09f) * 0.65f
 
-                        if (edge < 0.03f) {
-                            // Deep dark sea with luminous cyan wave crests
-                            val waveBand = (sin((edge * 26f) + t * 3.1f + turb * 6f) * 0.5f + 0.5f)
-                            val crestMask = exp(-abs(edge) * 7.5f)
-                            val foam = (crestMask * (0.62f + 0.65f * turb) + waveBand * exp(-abs(edge) * 3.2f) * 0.45f)
+                        if (edge < 0.035f) {
+                            val waveBand = (sin((edge * 28f) + t * 5.2f + turb * 7f) * 0.5f + 0.5f)
+                            val crestMask = exp(-abs(edge) * 6.8f)
+                            val foam = (crestMask * (0.68f + 0.68f * turb) + waveBand * exp(-abs(edge) * 2.8f) * 0.50f)
                                 .coerceIn(0f, 1f)
-                            val deepNoise = (waveBand * 0.25f + turb * 0.35f) * exp(-abs(edge) * 1.4f)
+                            val deepNoise = (waveBand * 0.28f + turb * 0.38f) * exp(-abs(edge) * 1.3f)
                             val v = maxOf(foam, deepNoise)
-                            if (v > 0.09f) {
+                            if (v > 0.08f) {
                                 val col = exactGradient(
                                     v,
-                                    rgb(6, 26, 30),      // midnight sea
-                                    rgb(18, 92, 96),     // deep teal
-                                    rgb(56, 178, 172),   // luminous turquoise
-                                    rgb(168, 244, 236),  // seafoam
-                                    rgb(252, 255, 254)   // white breaker
+                                    rgb(6, 26, 30),
+                                    rgb(18, 92, 96),
+                                    rgb(56, 178, 172),
+                                    rgb(168, 244, 236),
+                                    rgb(252, 255, 254)
                                 )
                                 val ch = foamChars[(v * (foamChars.length - 1)).toInt().coerceIn(0, foamChars.length - 1)]
-                                plot(x, y, ch, col, bloom = if (v > 0.52f) v * 0.95f else 0.1f)
+                                plot(x, y, ch, col, bloom = if (v > 0.48f) v * 1.0f else 0.12f)
                             }
-                        } else if (edge < 0.28f) {
-                            // Scattered warm wet-sand sparkles receding behind the foam
-                            val sparkle = hash2d(x, y + (t * 2f).toInt() % 3)
-                            val falloff = (1f - edge / 0.28f)
-                            if (sparkle > 0.72f + (1f - falloff) * 0.2f) {
-                                val col = blendRgb(rgb(96, 62, 42), rgb(210, 175, 138), falloff * 0.7f)
-                                val ch = if (sparkle > 0.92f) '+' else '.'
-                                plot(x, y, ch, col, bloom = 0.18f * falloff)
+                        } else if (edge < 0.30f) {
+                            val sparkle = hash2d(x, y + (t * 6f).toInt() % 4)
+                            val falloff = (1f - edge / 0.30f)
+                            if (sparkle > 0.68f + (1f - falloff) * 0.22f) {
+                                val col = blendRgb(rgb(96, 62, 42), rgb(225, 195, 152), falloff * 0.8f)
+                                val ch = if (sparkle > 0.90f) '*' else if (sparkle > 0.80f) '+' else '.'
+                                plot(x, y, ch, col, bloom = 0.24f * falloff)
                             }
                         }
                     }
+                }
+                // Flying cyan sea-spray droplets thrown forward by surging crest
+                for (i in 0 until 18) {
+                    val py = ((hash2d(i, 37) * h + t * 2.5f) % h).toInt()
+                    val yn = py.toFloat() / h
+                    val burst = (t * 1.6f + hash2d(i, 53)) % 1f
+                    val px = (w * (0.76f - yn * 0.54f + tideSurge) + burst * 9f).toInt()
+                    plot(px, py, if (burst < 0.4f) 'o' else '.', rgb(195, 252, 248), z = 5f, bloom = (1f - burst) * 0.85f)
                 }
             }
         }
@@ -364,36 +392,49 @@ fun MythicKoiWidget(telemetry: WidgetTelemetry) {
         )
 
         val school = listOf(
-            Fish(0.24f, 1f, 6.8f, 0.0f, 30f, 3.6f, rgb(255, 250, 238), rgb(250, 204, 85)),
-            Fish(0.32f, -1f, 5.4f, 1.9f, 26f, 3.0f, rgb(245, 240, 236), rgb(225, 75, 72)),
-            Fish(0.46f, 1f, 4.9f, 3.2f, 28f, 3.4f, rgb(252, 246, 240), rgb(245, 118, 66)),
-            Fish(0.62f, -1f, 6.1f, 4.6f, 31f, 3.8f, rgb(255, 244, 244), rgb(220, 48, 56)),
-            Fish(0.76f, 1f, 5.2f, 2.4f, 25f, 3.0f, rgb(255, 252, 242), rgb(251, 191, 36))
+            Fish(0.24f, 1f, 10.2f, 0.0f, 30f, 3.6f, rgb(255, 250, 238), rgb(250, 204, 85)),
+            Fish(0.34f, -1f, 8.6f, 1.9f, 26f, 3.0f, rgb(245, 240, 236), rgb(225, 75, 72)),
+            Fish(0.47f, 1f, 7.8f, 3.2f, 28f, 3.4f, rgb(252, 246, 240), rgb(245, 118, 66)),
+            Fish(0.62f, -1f, 9.4f, 4.6f, 31f, 3.8f, rgb(255, 244, 244), rgb(220, 48, 56)),
+            Fish(0.76f, 1f, 8.2f, 2.4f, 25f, 3.0f, rgb(255, 252, 242), rgb(251, 191, 36))
         )
+
+        // Subtle expanding moonlit water ripples triggered periodically
+        for (ri in 0 until 4) {
+            val rp = (t * 0.55f + ri * 0.25f) % 1f
+            val rcx = hash2d(ri, 77) * w
+            val rcy = hash2d(ri, 91) * h
+            val rr = 3f + rp * 18f
+            val fade = (1f - rp) * 0.45f
+            for (ai in 0 until 28) {
+                val ang = ai * (2f * Math.PI.toFloat() / 28f)
+                plotAdditive((rcx + cos(ang) * rr).toInt(), (rcy + sin(ang) * rr * 0.45f).toInt(), '.', scaleRgb(rgb(180, 225, 235), fade), bloom = fade * 0.3f)
+            }
+        }
 
         school.forEachIndexed { idx, f ->
             val span = w + 42f
             val rawX = (t * f.speed + idx * 24f) % span - 21f
             val headX = if (f.dir > 0f) rawX else w - rawX
-            val headY = h * f.yBase + sin(t * 1.15f + f.phase) * 2.8f
+            val headY = h * f.yBase + sin(t * 1.85f + f.phase) * 4.4f
 
-            // Wake shimmer trailing behind each fish
-            for (wk in 1..18) {
-                val wx = (headX - f.dir * (f.len + wk * 1.2f)).toInt()
-                val wy = (headY + sin(t * 3.8f - wk * 0.45f + f.phase) * 1.5f).toInt()
-                val fade = (1f - wk / 18f)
-                if (fade > 0.15f && wx in 0 until w && wy in 0 until h) {
-                    val wakeCol = scaleRgb(f.primary, fade * 0.24f)
-                    plotAdditive(wx, wy, if (fade > 0.55f) '-' else '.', wakeCol, bloom = fade * 0.12f)
+            // Lively wake shimmer trailing behind each fish
+            for (wk in 1..22) {
+                val wx = (headX - f.dir * (f.len + wk * 1.25f)).toInt()
+                val wy = (headY + sin(t * 6.2f - wk * 0.48f + f.phase) * 2.1f).toInt()
+                val fade = (1f - wk / 22f)
+                if (fade > 0.14f && wx in 0 until w && wy in 0 until h) {
+                    val wakeCol = scaleRgb(f.primary, fade * 0.32f)
+                    plotAdditive(wx, wy, if (fade > 0.6f) '~' else if (fade > 0.35f) '-' else '.', wakeCol, bloom = fade * 0.2f)
                 }
             }
 
-            // Sleek undulating body + calico/gold/crimson markings + flowing tail & fins
+            // Sleek undulating body + faster tail-wag propulsion
             val samples = (f.len * 1.5f).toInt()
             for (si in 0..samples) {
-                val s = si.toFloat() / samples // 0 = head, 1 = tail tip
-                val wagAmp = s * s * 3.2f
-                val sway = sin(t * 4.6f - s * 4.4f + f.phase) * wagAmp
+                val s = si.toFloat() / samples
+                val wagAmp = (0.35f + s * s * 4.2f)
+                val sway = sin(t * 7.8f - s * 4.8f + f.phase) * wagAmp
                 val bx = headX - f.dir * (s * f.len)
                 val by = headY + sway
 

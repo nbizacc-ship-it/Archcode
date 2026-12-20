@@ -196,6 +196,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(activeProviderId = "pollinations", activeModelId = "openai-fast")
                     }
                 }
+            } else if (com.example.data.network.RepoProviderSyncService.isRetiredModel(currentProv.id, riceConfig.value.activeModelId)) {
+                riceRepo.updateConfig {
+                    it.copy(activeModelId = currentProv.defaultModelId)
+                }
             }
             val firstId = "session_default"
             if (db.chatDao().getSession(firstId) == null) {

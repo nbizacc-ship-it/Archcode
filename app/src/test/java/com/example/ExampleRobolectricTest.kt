@@ -47,16 +47,16 @@ class ExampleRobolectricTest {
 
         val context = ApplicationProvider.getApplicationContext<Context>()
         val expected = listOf(
-            "reze_daisy.aart" to Pair(116, 68),
-            "reze_bun.aart" to Pair(98, 76),
-            "ellen_red.aart" to Pair(100, 74)
+            "reze_daisy.aart" to Pair(212, 132),
+            "reze_bun.aart" to Pair(180, 150),
+            "ellen_red.aart" to Pair(186, 146)
         )
         expected.forEach { (name, dims) ->
             val bytes = context.assets.open("ascii/$name").use { it.readBytes() }
             val frame = PortraitAsciiLoader.decode(bytes)
             assertEquals("Width mismatch for $name", dims.first, frame.w)
             assertEquals("Height mismatch for $name", dims.second, frame.h)
-            assertTrue("Expected visible glyphs in $name", frame.chars.count { it != ' ' } > 1000)
+            assertTrue("Expected ultra-dense glyphs in $name", frame.chars.count { it != ' ' } > 18000)
         }
     }
 

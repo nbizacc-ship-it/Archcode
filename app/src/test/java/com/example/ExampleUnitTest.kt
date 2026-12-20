@@ -93,19 +93,60 @@ class ExampleUnitTest {
         assertTrue(byId.getValue("openrouter").availableModelsCsv.contains("openrouter/free"))
         assertTrue(byId.getValue("openrouter").availableModelsCsv.contains("nvidia/nemotron-3-ultra-550b-a55b:free"))
         assertTrue(byId.getValue("openrouter").availableModelsCsv.contains("google/gemma-4-31b-it:free"))
+        assertTrue(byId.getValue("openrouter").availableModelsCsv.contains("z-ai/glm-5.3:free"))
+        assertFalse(byId.getValue("openrouter").availableModelsCsv.contains("gemma-3-27b-it:free"))
+        assertFalse(byId.getValue("openrouter").availableModelsCsv.contains("deepseek-chat-v3-0324:free"))
+
         assertTrue(byId.getValue("opencode_zen").availableModelsCsv.contains("deepseek-v4.1-flash-free"))
+        assertTrue(byId.getValue("opencode_zen").availableModelsCsv.contains("hy4-flash-free"))
+        assertTrue(byId.getValue("opencode_zen").availableModelsCsv.contains("mimo-v2.6-flash-free"))
+        assertFalse(byId.getValue("opencode_zen").availableModelsCsv.contains("mimo-v2.5-free"))
+
         assertTrue(byId.getValue("groq").availableModelsCsv.contains("openai/gpt-oss-120b"))
+        assertFalse(byId.getValue("groq").availableModelsCsv.contains("qwen/qwen3-32b"))
+
         assertTrue(byId.getValue("cerebras").availableModelsCsv.contains("qwen-3.8-27b"))
+        assertTrue(byId.getValue("cerebras").availableModelsCsv.contains("inkling-2-small"))
+        assertFalse(byId.getValue("cerebras").availableModelsCsv.contains("llama-3.3-70b"))
+        assertFalse(byId.getValue("cerebras").availableModelsCsv.contains("qwen-3-32b"))
+        assertFalse(byId.getValue("cerebras").availableModelsCsv.contains("llama3.1-8b"))
+
         assertTrue(byId.getValue("google_aistudio").availableModelsCsv.contains("gemini-3.8-flash"))
+        assertTrue(byId.getValue("google_aistudio").availableModelsCsv.contains("gemini-4-carbon"))
+        assertTrue(byId.getValue("google_aistudio").availableModelsCsv.contains("gemini-4-neon"))
+        assertFalse(byId.getValue("google_aistudio").availableModelsCsv.contains("gemini-2.5-flash"))
+        assertFalse(byId.getValue("google_aistudio").availableModelsCsv.contains("gemma-3-27b-it"))
+
+        assertEquals("deepseek-flash", byId.getValue("deepseek").defaultModelId)
+        assertTrue(byId.getValue("deepseek").availableModelsCsv.contains("deepseek-v4-pro"))
+        assertFalse(byId.getValue("deepseek").availableModelsCsv.contains("deepseek-chat"))
+        assertFalse(byId.getValue("deepseek").availableModelsCsv.contains("deepseek-reasoner"))
+
+        assertEquals("mistral-large-4", byId.getValue("mistral").defaultModelId)
+        assertTrue(byId.getValue("mistral").availableModelsCsv.contains("mistral-small-latest"))
+        assertFalse(byId.getValue("mistral").availableModelsCsv.contains("codestral-latest"))
+        assertFalse(byId.getValue("mistral").availableModelsCsv.contains("devstral-small-2505"))
+        assertFalse(byId.getValue("mistral").isFreeTier)
+
         assertTrue(byId.getValue("nvidia_nim").availableModelsCsv.contains("deepseek-ai/deepseek-v4.1-flash"))
         assertTrue(byId.getValue("ollama").availableModelsCsv.contains("qwen3.5:9b"))
-        assertFalse(byId.getValue("mistral").isFreeTier)
+
+        // Verify retired-model migration filter strips dead IDs from saved DB rows
+        assertTrue(RepoProviderSyncService.isRetiredModel("deepseek", "deepseek-chat"))
+        assertTrue(RepoProviderSyncService.isRetiredModel("mistral", "codestral-latest"))
+        assertTrue(RepoProviderSyncService.isRetiredModel("cerebras", "llama-3.3-70b"))
+        assertFalse(RepoProviderSyncService.isRetiredModel("groq", "llama-3.3-70b-versatile"))
+        assertEquals(
+            "gpt-oss-120b,qwen-3.8-27b",
+            RepoProviderSyncService.filterRetiredModels("cerebras", "gpt-oss-120b,qwen-3-32b,llama3.1-8b,qwen-3.8-27b")
+        )
 
         val merged = RepoProviderSyncService.mergeModelCsv("a,b,a", "b,c,d", maxItems = 3)
         assertEquals("a,b,c", merged)
         assertTrue(RepoProviderSyncService.isChatCandidateModel("openai/gpt-oss-120b"))
         assertFalse(RepoProviderSyncService.isChatCandidateModel("whisper-large-v3-turbo"))
         assertFalse(RepoProviderSyncService.isChatCandidateModel("meta-llama/llama-prompt-guard-2-22m"))
+        assertFalse(RepoProviderSyncService.isChatCandidateModel("lyria-realtime-exp"))
     }
 
     @Test

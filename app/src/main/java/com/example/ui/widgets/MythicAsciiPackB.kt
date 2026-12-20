@@ -86,28 +86,28 @@ fun MythicToriiMoonWidget(telemetry: WidgetTelemetry) {
             plot(gx, y, 'H', rimCol, z = 6f, bloom = 0.45f)
         }
 
-        // Rippling blood-moon lake reflection
+        // Rippling blood-moon lake reflection (stronger wave current)
         for (y in horizonY until h) {
             val yn = (y - horizonY).toFloat() / (h - horizonY)
             for (x in 0 until w) {
-                val wave = sin(y * 1.4f - t * 3.1f + sin(x * 0.2f) * 1.5f) * 2.2f
+                val wave = sin(y * 1.4f - t * 5.2f + sin(x * 0.24f + t) * 1.9f) * 3.4f
                 val distX = abs((x - moonCx) + wave)
-                val spread = 9f + yn * 14f
+                val spread = 9f + yn * 15f
                 val m = exp(-(distX * distX) / (spread * spread))
-                val shimmer = 0.5f + 0.5f * sin(y * 2.3f - t * 4.2f + x * 0.35f)
+                val shimmer = 0.5f + 0.5f * sin(y * 2.3f - t * 6.4f + x * 0.35f)
                 val v = m * shimmer
-                if (v > 0.14f) {
+                if (v > 0.13f) {
                     val col = exactGradient(v, rgb(92, 12, 26), rgb(220, 42, 62), rgb(255, 168, 138))
-                    plot(x, y, if (v > 0.6f) '=' else if (v > 0.35f) '~' else '.', col, z = 1f, bloom = v * 0.55f)
+                    plot(x, y, if (v > 0.58f) '=' else if (v > 0.32f) '~' else '.', col, z = 1f, bloom = v * 0.65f)
                 }
             }
         }
 
-        // Drifting crimson sakura petals
-        for (i in 0 until 20) {
-            val px = ((hash2d(i, 17) * w + t * (4f + hash2d(i, 29) * 4f)) % w).toInt()
-            val py = ((hash2d(i, 43) * h + t * (1.8f + hash2d(i, 61) * 2f) + sin(t * 2f + i) * 1.5f) % h).toInt()
-            plot(px, py, if (i % 2 == 0) '*' else '.', rgb(255, 165, 185), z = 10f, bloom = 0.55f)
+        // Gusting crimson sakura petals sweeping diagonally
+        for (i in 0 until 28) {
+            val px = ((hash2d(i, 17) * w + t * (9f + hash2d(i, 29) * 8f)) % w).toInt()
+            val py = ((hash2d(i, 43) * h + t * (3.8f + hash2d(i, 61) * 3.2f) + sin(t * 3.4f + i) * 2.4f) % h).toInt()
+            plot(px, py, if (i % 2 == 0) '*' else '.', rgb(255, 165, 185), z = 10f, bloom = 0.65f)
         }
     }
 }
@@ -125,21 +125,21 @@ fun MythicPhoenixAshWidget(telemetry: WidgetTelemetry) {
         cellAspect = 0.62f,
         bloomStrength = 1.25f
     ) { w, h ->
-        val cx = w * 0.50f
-        val cy = h * 0.49f + sin(t * 1.8f) * 1.6f
-        val flap = sin(t * 2.6f) * 0.28f
+        val cx = w * 0.50f + sin(t * 1.1f) * 2.4f
+        val cy = h * 0.49f + sin(t * 3.8f - 0.6f) * 3.4f // soaring bob synced to wingbeat!
+        val flap = sin(t * 3.8f) * 0.65f // dramatic sweeping phoenix wingbeat!
 
         // Sweeping symmetric wings parameterized with feather curves
         for (side in listOf(-1f, 1f)) {
             for (u in 1..38) {
                 val frac = u / 38f
-                val arch = sin(frac * PI.toFloat()) * (9.5f + flap * 8f) - frac * 3.8f
-                val spanX = cx + side * (1.8f + frac * 35f)
-                val baseY = cy - arch * 0.55f
+                val arch = sin(frac * PI.toFloat()) * (9.5f + flap * 11f) - frac * (3.8f - flap * 4.5f)
+                val spanX = cx + side * (1.8f + frac * (34f - abs(flap) * 4.5f))
+                val baseY = cy - arch * 0.62f
 
                 for (fLayer in 0..8) {
                     val lf = fLayer / 8f
-                    val featherWave = sin(frac * 18f - t * 4.5f + lf * 2f) * 0.8f
+                    val featherWave = sin(frac * 18f - t * 6.8f + lf * 2f) * 1.35f
                     val py = (baseY + lf * (3.5f + frac * 8.5f) + featherWave).toInt()
                     val px = spanX.toInt()
                     val heat = (1f - lf * 0.72f) * (1f - frac * 0.24f)
@@ -218,13 +218,13 @@ fun MythicDragonCoilWidget(telemetry: WidgetTelemetry) {
             }
         }
 
-        // Serpent spine (Lissajous coil)
+        // Serpent spine (fluid lively slither coil)
         val segs = 120
         for (i in 0..segs) {
             val s = i.toFloat() / segs // 0 = glowing head, 1 = tail
-            val phase = t * 1.6f - s * 5.2f
-            val sx = w * 0.50f + sin(phase) * w * 0.34f
-            val sy = h * 0.50f + sin(phase * 2.0f + 0.4f) * h * 0.27f
+            val phase = t * 2.65f - s * 5.6f
+            val sx = w * 0.50f + sin(phase) * w * 0.36f
+            val sy = h * 0.50f + sin(phase * 2.0f + 0.4f) * h * 0.29f
             val depth = cos(phase) * 0.5f + 0.5f
 
             val rad = if (s < 0.08f) {
@@ -288,19 +288,21 @@ fun MythicKatanaSlashWidget(telemetry: WidgetTelemetry) {
             plot(rx, ry, '/', rgb(35, 62, 92), z = -1f)
         }
 
-        // Repeating crisp crescent slash sweeping diagonally
-        val cycle = (t * 0.85f) % 1.8f
-        val progress = (cycle / 0.55f).coerceIn(0f, 1f)
-        val fade = if (cycle < 0.55f) 1f else (1f - (cycle - 0.55f) / 1.25f).coerceIn(0f, 1f)
+        // Punchy rapid crescent slash alternating diagonal angles + shockwave flash!
+        val slashIndex = (t * 1.15f).toInt()
+        val cycle = (t * 1.15f) % 1.0f
+        val progress = (cycle / 0.38f).coerceIn(0f, 1f)
+        val fade = if (cycle < 0.38f) 1f else (1f - (cycle - 0.38f) / 0.62f).coerceIn(0f, 1f)
+        val flip = if (slashIndex % 2 == 0) 1f else -1f
 
         val steps = 110
         val maxStep = (steps * progress).toInt()
         for (i in 0..maxStep) {
             val s = i.toFloat() / steps
-            val angle = -0.78f + s * 2.15f
-            val sx = w * 0.44f + cos(angle) * w * 0.42f - s * 16f
-            val sy = h * 0.54f + sin(angle) * h * 0.34f - 8f
-            val arcThickness = sin(s * PI.toFloat()) * 4.2f * (0.4f + 0.6f * fade)
+            val angle = -0.82f + s * 2.25f
+            val sx = w * 0.50f + flip * (cos(angle) * w * 0.40f - s * 14f)
+            val sy = h * 0.54f + sin(angle) * h * 0.36f - 8f
+            val arcThickness = sin(s * PI.toFloat()) * 4.8f * (0.4f + 0.6f * fade)
 
             val span = arcThickness.toInt().coerceAtLeast(1)
             for (k in -span..span) {
@@ -309,7 +311,7 @@ fun MythicKatanaSlashWidget(telemetry: WidgetTelemetry) {
                 if (b < 0.1f) continue
                 val col = exactGradient(b, rgb(14, 116, 144), rgb(56, 189, 248), rgb(224, 242, 254), rgb(255, 255, 255))
                 val ch = if (b > 0.78f) '@' else if (b > 0.54f) '#' else if (b > 0.32f) '+' else '.'
-                plot(sx.toInt(), (sy + k).toInt(), ch, col, z = 4f + b, bloom = b * 1.15f)
+                plot(sx.toInt(), (sy + k).toInt(), ch, col, z = 4f + b, bloom = b * 1.25f)
             }
         }
 
@@ -343,11 +345,11 @@ fun MythicJellyfishWidget(telemetry: WidgetTelemetry) {
         cellAspect = 0.62f,
         bloomStrength = 1.25f
     ) { w, h ->
-        val cx = w * 0.50f + sin(t * 0.7f) * 3.5f
-        val pulse = sin(t * 2.4f)
-        val cy = h * 0.34f + sin(t * 2.4f - 0.8f) * 2.2f
-        val rx = 14.5f + pulse * 2.4f
-        val ry = 8.4f - pulse * 1.1f
+        val cx = w * 0.50f + sin(t * 1.05f) * 8.5f // graceful horizontal drift!
+        val pulse = sin(t * 3.4f) // pronounced jet-propulsion bell pump!
+        val cy = h * 0.34f + sin(t * 3.4f - 0.8f) * 4.2f
+        val rx = 14.5f + pulse * 3.6f
+        val ry = 8.4f - pulse * 1.8f
 
         // Translucent glowing bell dome
         for (y in 0 until h) {
@@ -434,8 +436,8 @@ fun MythicSwordShrineWidget(telemetry: WidgetTelemetry) {
             val halfW = (1f - ht * 0.78f) * 12f
             for (x in (cx - halfW - 3).toInt()..(cx + halfW + 3).toInt()) {
                 val dx = abs(x - cx) / (halfW + 0.5f)
-                val n = fbm(x * 0.22f, y * 0.28f + t * 3.8f)
-                val heat = ((1f - dx) * (0.45f + 0.85f * n) * (1.05f - ht * 0.68f)).coerceIn(0f, 1f)
+                val n = fbm(x * 0.22f + sin(t * 2.2f) * 0.6f, y * 0.28f + t * 6.4f) // roaring upward flame licks!
+                val heat = ((1f - dx) * (0.48f + 0.90f * n) * (1.08f - ht * 0.64f)).coerceIn(0f, 1f)
                 if (heat > 0.28f) {
                     val col = exactGradient(heat, rgb(92, 18, 12), rgb(220, 62, 18), rgb(251, 146, 60), rgb(254, 240, 138), rgb(255, 255, 245))
                     val ch = when {
