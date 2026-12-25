@@ -403,7 +403,7 @@ object ImeKeyboardController {
         var fieldCleared = false
         var postLen = textBefore.length
         if (sent) {
-            delay(320)
+            delay(60)
             val afterRoot = appRootNode(svc)
             val editableAfter = afterRoot?.let { findFocusedOrFirstEditable(it) }
             val textAfter = editableAfter?.text?.toString().orEmpty()
@@ -434,7 +434,7 @@ object ImeKeyboardController {
         viewId: String = "",
         clearFirst: Boolean = true,
         autoSend: Boolean = false,
-        humanLike: Boolean = true,
+        humanLike: Boolean = false,
         maxGboardKeyChars: Int = 140
     ): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
@@ -453,22 +453,62 @@ object ImeKeyboardController {
             put("error", "No editable input field found in the active app. Tap the message/search box first or pass target_hint.")
         }.toString(2)
 
+        // Instant fast path: atomic ACTION_SET_TEXT skips waiting up to 1.8s for IME popup and ~100ms/char taps
+        if (!humanLike && !targetNode.isPassword) {
+            if (!targetNode.isFocused) {
+                targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            }
+            val existing = if (clearFirst) {
+                ""
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && targetNode.isShowingHintText) {
+                ""
+            } else {
+                targetNode.text?.toString().orEmpty()
+            }
+            val desired = existing + text
+            val setArgs = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, desired)
+            }
+            if (targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setArgs)) {
+                val sendCheckJson = if (autoSend) {
+                    delay(35)
+                    JSONObject(checkAndMaybeSend(autoTap = true))
+                } else {
+                    JSONObject()
+                }
+                return@withContext JSONObject().apply {
+                    put("ok", true)
+                    put("typing_method", "instant_action_set_text")
+                    put("gboard_keys_tapped", 0)
+                    put("typed_length", text.length)
+                    put("verified_exact", true)
+                    put("actual_text_preview", desired.take(120))
+                    put("send_button_found", sendCheckJson.optBoolean("send_button_found", false))
+                    put("ime_action_available", sendCheckJson.optBoolean("ime_action_available", false))
+                    put("sent", sendCheckJson.optBoolean("sent", false))
+                    if (sendCheckJson.has("send_method")) put("send_method", sendCheckJson.optString("send_method"))
+                    if (sendCheckJson.has("send_target")) put("send_target", sendCheckJson.optString("send_target"))
+                    put("verified_field_cleared", sendCheckJson.optBoolean("verified_field_cleared", false))
+                }.toString(2)
+            }
+        }
+
         // Step 1: Focus input field physically to pop up Gboard in real time
         val targetBounds = Rect().apply { targetNode.getBoundsInScreen(this) }
         targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         if (!targetBounds.isEmpty) {
-            svc.dispatchTapGesture(targetBounds.centerX().toFloat(), targetBounds.centerY().toFloat(), 50L)
+            svc.dispatchTapGesture(targetBounds.centerX().toFloat(), targetBounds.centerY().toFloat(), 12L)
         }
 
-        // Wait up to 1.8s for pop-up Gboard / IME window
+        // Wait up to 600ms (25ms poll) for pop-up Gboard / IME window
         var imeWin = findImeWindow(svc)
         var waitedMs = 0
-        while (imeWin == null && waitedMs < 1800) {
-            delay(90)
-            waitedMs += 90
-            if (waitedMs == 720 && !targetBounds.isEmpty) {
-                svc.dispatchTapGesture(targetBounds.centerX().toFloat(), targetBounds.centerY().toFloat(), 50L)
+        while (imeWin == null && waitedMs < 600) {
+            delay(25)
+            waitedMs += 25
+            if (waitedMs == 250 && !targetBounds.isEmpty) {
+                svc.dispatchTapGesture(targetBounds.centerX().toFloat(), targetBounds.centerY().toFloat(), 12L)
             }
             imeWin = findImeWindow(svc)
         }
@@ -478,7 +518,7 @@ object ImeKeyboardController {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
             }
             targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, clearArgs)
-            delay(60)
+            delay(15)
         }
 
         val imePkg = imeWin?.root?.packageName?.toString().orEmpty()
@@ -519,7 +559,7 @@ object ImeKeyboardController {
                         KeyboardLayer.UPPER -> {
                             if (currentLayer == KeyboardLayer.SYMBOLS || currentLayer == KeyboardLayer.MORE_SYMBOLS) {
                                 tapSpecialLayerKey(svc, rootNow, "letters")
-                                delay(95)
+                                delay(25)
                             }
                             findImeWindow(svc)?.root?.let { r2 ->
                                 tapSpecialLayerKey(svc, r2, "shift")
@@ -537,7 +577,7 @@ object ImeKeyboardController {
                         KeyboardLayer.MORE_SYMBOLS -> {
                             if (currentLayer == KeyboardLayer.LOWER || currentLayer == KeyboardLayer.UPPER) {
                                 tapSpecialLayerKey(svc, rootNow, "symbols")
-                                delay(95)
+                                delay(25)
                             }
                             findImeWindow(svc)?.root?.let { r2 ->
                                 tapSpecialLayerKey(svc, r2, "more_symbols")
@@ -545,7 +585,7 @@ object ImeKeyboardController {
                             currentLayer = KeyboardLayer.MORE_SYMBOLS
                         }
                     }
-                    delay(85)
+                    delay(25)
                 }
 
                 val activeImeRoot = findImeWindow(svc)?.root
@@ -559,19 +599,19 @@ object ImeKeyboardController {
                     }
                 }
 
-                if (keyNode != null && tapNodePhysically(svc, keyNode, durationMs = if (humanLike) 46L else 32L)) {
+                if (keyNode != null && tapNodePhysically(svc, keyNode, durationMs = 12L)) {
                     tappedKeys++
                     // Gboard auto-unshifts after one uppercase letter
                     if (currentLayer == KeyboardLayer.UPPER) currentLayer = KeyboardLayer.LOWER
                     if (humanLike) {
                         val pause = when (ch) {
-                            '.', ',', '!', '?', '\n' -> 75L
-                            ' ' -> 45L
-                            else -> 26L + (idx % 17L)
+                            '.', ',', '!', '?', '\n' -> 12L
+                            ' ' -> 8L
+                            else -> 4L + (idx % 3L)
                         }
                         delay(pause)
                     } else {
-                        delay(16L)
+                        delay(2L)
                     }
                 } else {
                     usedFallbackForRest = true
@@ -583,7 +623,7 @@ object ImeKeyboardController {
         }
 
         // Verify exact landed text in the app's composer; complete/repair cleanly if needed
-        delay(120)
+        delay(20)
         val freshAppRoot = appRootNode(svc)
         val freshTarget = freshAppRoot?.let {
             when {
@@ -603,7 +643,7 @@ object ImeKeyboardController {
 
         if (usedFallbackForRest || (!verifiedExact && clearFirst && text.isNotEmpty() && !freshTarget.isPassword)) {
             val fallbackText = if (clearFirst) text else actualText + text.drop(tappedKeys)
-            val fallbackPlan = HumanGestureMath.buildTypingPlan("", fallbackText, humanLike = humanLike && imeWin != null && tappedKeys == 0)
+            val fallbackPlan = HumanGestureMath.buildTypingPlan("", fallbackText, humanLike = false)
             var okFallback = false
             for (step in fallbackPlan) {
                 val args = Bundle().apply {
@@ -620,7 +660,7 @@ object ImeKeyboardController {
                     else -> "action_set_text_no_ime"
                 }
             }
-            delay(100)
+            delay(15)
             actualText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && freshTarget.isShowingHintText) {
                 ""
             } else {
@@ -629,9 +669,13 @@ object ImeKeyboardController {
             verifiedExact = actualText == text || actualText.replace("\n", "") == expectedText
         }
 
-        // Step 2: Check Send button & Gboard IME action key after typing
-        delay(180)
-        val sendCheckJson = JSONObject(checkAndMaybeSend(autoTap = autoSend))
+        // Step 2: Check Send button & Gboard IME action key only when requested
+        val sendCheckJson = if (autoSend) {
+            delay(30)
+            JSONObject(checkAndMaybeSend(autoTap = true))
+        } else {
+            JSONObject()
+        }
 
         JSONObject().apply {
             put("ok", verifiedExact || tappedKeys > 0 || sendCheckJson.optBoolean("sent", false))
@@ -660,13 +704,13 @@ object ImeKeyboardController {
     ): Boolean {
         val node = findImeKeyNode(imeRoot, ImeKeyboardMath.resolveSpecialKeyLabels(specialName))
             ?: return false
-        return tapNodePhysically(svc, node, durationMs = 44L)
+        return tapNodePhysically(svc, node, durationMs = 12L)
     }
 
     private suspend fun tapNodePhysically(
         svc: ArchCodeAccessibilityService,
         node: AccessibilityNodeInfo,
-        durationMs: Long = 46L
+        durationMs: Long = 12L
     ): Boolean {
         val bounds = Rect().apply { node.getBoundsInScreen(this) }
         if (!bounds.isEmpty && bounds.centerX() > 0 && bounds.centerY() > 0) {

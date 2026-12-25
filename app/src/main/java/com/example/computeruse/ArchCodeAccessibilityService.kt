@@ -140,9 +140,9 @@ object HumanGestureMath {
             val cumulative = existingPrefix + textToType.substring(0, next)
             val addedChar = textToType[next - 1]
             val pauseMs = when {
-                addedChar == '.' || addedChar == ',' || addedChar == '\n' -> 75L
-                addedChar == ' ' -> 45L
-                else -> 28L + (next % 19L)
+                addedChar == '.' || addedChar == ',' || addedChar == '\n' -> 6L
+                addedChar == ' ' -> 4L
+                else -> 2L + (next % 3L)
             }
             chunks.add(TypingChunk(cumulative, if (next < textToType.length) pauseMs else 0L))
             cursor = next
@@ -173,21 +173,36 @@ class ArchCodeAccessibilityService : AccessibilityService() {
         }
     }
 
+    @Volatile
+    private var lastImeCheckAtMs: Long = 0L
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val now = System.currentTimeMillis()
+        val eventType = event?.eventType ?: 0
         val pkg = event?.packageName?.toString()
-            ?: rootInActiveWindow?.packageName?.toString()
-            ?: ""
+            ?: if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) rootInActiveWindow?.packageName?.toString().orEmpty() else ""
         val cls = event?.className?.toString().orEmpty()
-        val imeWin = runCatching { ImeKeyboardController.findImeWindow(this) }.getOrNull()
-        val imePkg = imeWin?.root?.packageName?.toString().orEmpty()
+        val shouldCheckIme = eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || (now - lastImeCheckAtMs >= 150L)
+        val cachedImeVisible: Boolean
+        val cachedImePkg: String
+        if (shouldCheckIme) {
+            lastImeCheckAtMs = now
+            val imeWin = runCatching { ImeKeyboardController.findImeWindow(this) }.getOrNull()
+            cachedImeVisible = imeWin != null
+            cachedImePkg = imeWin?.root?.packageName?.toString().orEmpty()
+        } else {
+            val prev = _runtimeState.value
+            cachedImeVisible = prev.isImeVisible
+            cachedImePkg = prev.imePackage
+        }
         _runtimeState.update {
             it.copy(
                 isServiceBound = true,
                 activePackage = if (pkg.isNotBlank() && !ImeKeyboardMath.isImePackage(pkg)) pkg else it.activePackage,
                 activeClassName = if (cls.isNotBlank()) cls else it.activeClassName,
-                isImeVisible = imeWin != null,
-                imePackage = imePkg,
-                lastEventAtMs = System.currentTimeMillis()
+                isImeVisible = cachedImeVisible,
+                imePackage = cachedImePkg,
+                lastEventAtMs = now
             )
         }
     }
@@ -240,33 +255,33 @@ class ArchCodeAccessibilityService : AccessibilityService() {
         return null
     }
 
-    suspend fun dispatchTapGesture(x: Float, y: Float, durationMs: Long = 90L): Boolean =
+    suspend fun dispatchTapGesture(x: Float, y: Float, durationMs: Long = 12L): Boolean =
         dispatchTapGestureDetailed(x, y, durationMs).ok
 
     suspend fun dispatchTapGestureDetailed(
         x: Float,
         y: Float,
-        durationMs: Long = 90L
+        durationMs: Long = 12L
     ): GestureDispatchResult {
         val (w, h) = getRealDisplaySize()
-        val jitterX = if (durationMs < 200L) (Random.nextFloat() * 1.6f - 0.8f) else 0f
-        val jitterY = if (durationMs < 200L) (Random.nextFloat() * 1.6f - 0.8f) else 0f
+        val jitterX = if (durationMs in 21L..199L) (Random.nextFloat() * 1.2f - 0.6f) else 0f
+        val jitterY = if (durationMs in 21L..199L) (Random.nextFloat() * 1.2f - 0.6f) else 0f
         val pt = HumanGestureMath.clampPointToScreen(x + jitterX, y + jitterY, w, h)
         // Tiny sub-pixel micro-line avoids zero-length paths being dropped on some OEM ROMs/WebViews.
         val path = Path().apply {
             moveTo(pt.x, pt.y)
             lineTo((pt.x + 0.25f).coerceAtMost((w - 1).toFloat()), (pt.y + 0.25f).coerceAtMost((h - 1).toFloat()))
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(40L, 1500L))
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(8L, 1500L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return awaitGestureDetailed(gesture)
     }
 
-    suspend fun dispatchDoubleTapGesture(x: Float, y: Float, intervalMs: Long = 105L): Boolean {
-        val firstOk = dispatchTapGesture(x, y, 75L)
+    suspend fun dispatchDoubleTapGesture(x: Float, y: Float, intervalMs: Long = 40L): Boolean {
+        val firstOk = dispatchTapGesture(x, y, 12L)
         if (!firstOk) return false
-        delay(intervalMs.coerceIn(60L, 260L))
-        return dispatchTapGesture(x, y, 75L)
+        delay(intervalMs.coerceIn(30L, 260L))
+        return dispatchTapGesture(x, y, 12L)
     }
 
     suspend fun dispatchSwipeGesture(
@@ -274,8 +289,8 @@ class ArchCodeAccessibilityService : AccessibilityService() {
         startY: Float,
         endX: Float,
         endY: Float,
-        durationMs: Long = 360L,
-        curved: Boolean = true
+        durationMs: Long = 110L,
+        curved: Boolean = false
     ): Boolean {
         val (w, h) = getRealDisplaySize()
         val sPt = HumanGestureMath.clampPointToScreen(startX, startY, w, h)
@@ -284,7 +299,7 @@ class ArchCodeAccessibilityService : AccessibilityService() {
             moveTo(sPt.x, sPt.y)
             if (curved) {
                 val side = if (Random.nextBoolean()) 1f else -1f
-                val offset = side * (Random.nextFloat() * 14f + 8f)
+                val offset = side * (Random.nextFloat() * 10f + 5f)
                 val ctrl = HumanGestureMath.computeCurveControlPoint(sPt.x, sPt.y, ePt.x, ePt.y, offset)
                 val cPt = HumanGestureMath.clampPointToScreen(ctrl.x, ctrl.y, w, h)
                 quadTo(cPt.x, cPt.y, ePt.x, ePt.y)
@@ -292,7 +307,7 @@ class ArchCodeAccessibilityService : AccessibilityService() {
                 lineTo(ePt.x, ePt.y)
             }
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(90L, 2500L))
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(40L, 2500L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return awaitGestureDetailed(gesture).ok
     }
@@ -302,14 +317,14 @@ class ArchCodeAccessibilityService : AccessibilityService() {
         startY: Float,
         endX: Float,
         endY: Float,
-        holdMs: Long = 320L,
-        moveMs: Long = 520L
+        holdMs: Long = 150L,
+        moveMs: Long = 180L
     ): Boolean {
         val (w, h) = getRealDisplaySize()
         val sPt = HumanGestureMath.clampPointToScreen(startX, startY, w, h)
         val ePt = HumanGestureMath.clampPointToScreen(endX, endY, w, h)
-        val safeHold = holdMs.coerceIn(120L, 1200L)
-        val safeMove = moveMs.coerceIn(150L, 2000L)
+        val safeHold = holdMs.coerceIn(80L, 1200L)
+        val safeMove = moveMs.coerceIn(60L, 2000L)
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val holdPath = Path().apply {
@@ -322,15 +337,13 @@ class ArchCodeAccessibilityService : AccessibilityService() {
 
             val movePath = Path().apply {
                 moveTo(sPt.x, sPt.y)
-                val ctrl = HumanGestureMath.computeCurveControlPoint(sPt.x, sPt.y, ePt.x, ePt.y, 14f)
-                val cPt = HumanGestureMath.clampPointToScreen(ctrl.x, ctrl.y, w, h)
-                quadTo(cPt.x, cPt.y, ePt.x, ePt.y)
+                lineTo(ePt.x, ePt.y)
             }
             val moveStroke = holdStroke.continueStroke(movePath, 0L, safeMove, false)
             val moveGesture = GestureDescription.Builder().addStroke(moveStroke).build()
             awaitGestureDetailed(moveGesture).ok
         } else {
-            dispatchSwipeGesture(sPt.x, sPt.y, ePt.x, ePt.y, safeHold + safeMove, curved = true)
+            dispatchSwipeGesture(sPt.x, sPt.y, ePt.x, ePt.y, safeHold + safeMove, curved = false)
         }
     }
 
@@ -339,7 +352,7 @@ class ArchCodeAccessibilityService : AccessibilityService() {
         centerY: Float,
         zoomIn: Boolean,
         distancePx: Float = 220f,
-        durationMs: Long = 420L
+        durationMs: Long = 140L
     ): Boolean {
         val (w, h) = getRealDisplaySize()
         val startRadius = if (zoomIn) 65f else distancePx.coerceIn(120f, 480f)
@@ -357,7 +370,7 @@ class ArchCodeAccessibilityService : AccessibilityService() {
             moveTo(f2s.x, f2s.y)
             lineTo(f2e.x, f2e.y)
         }
-        val dur = durationMs.coerceIn(160L, 1800L)
+        val dur = durationMs.coerceIn(60L, 1800L)
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(p1, 0L, dur))
             .addStroke(GestureDescription.StrokeDescription(p2, 0L, dur))

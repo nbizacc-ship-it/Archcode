@@ -28,7 +28,10 @@ import com.example.data.local.ToolExecutionLogEntity
 import com.example.data.network.GitHubRepository
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -50,6 +53,7 @@ class AgentToolExecutor(
     private val mcpClient = McpClientManager()
     private val githubRepo = GitHubRepository()
     private val db = AppDatabase.getInstance(appContext)
+    private val auditScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val safFiles = SafFileController(appContext, port)
     val appBrowser = AppAndBrowserController(appContext, port)
     val terminal = TerminalExecutionEngine(appContext).also {
@@ -382,7 +386,7 @@ class AgentToolExecutor(
                 y = if (args.has("y")) args.optDouble("y", -1.0).toFloat() else -1f,
                 text = args.optString("text", ""),
                 viewId = args.optString("view_id", ""),
-                intervalMs = args.optLong("interval_ms", 105L),
+                intervalMs = args.optLong("interval_ms", 40L),
                 elementId = args.optInt("element_id", -1)
             )
             "ui.long_press" -> AccessibilityController.longPress(
@@ -399,7 +403,7 @@ class AgentToolExecutor(
                 viewId = args.optString("view_id", ""),
                 clearFirst = args.optBoolean("clear_first", true),
                 submit = args.optBoolean("submit", false),
-                humanLike = args.optBoolean("human_like", true),
+                humanLike = args.optBoolean("human_like", false),
                 elementId = args.optInt("element_id", -1)
             )
             "ui.get_keyboard" -> ImeKeyboardController.getKeyboardState()
@@ -409,7 +413,7 @@ class AgentToolExecutor(
                 viewId = args.optString("view_id", ""),
                 clearFirst = args.optBoolean("clear_first", true),
                 autoSend = args.optBoolean("auto_send", false),
-                humanLike = args.optBoolean("human_like", true)
+                humanLike = args.optBoolean("human_like", false)
             )
             "ui.tap_key" -> ImeKeyboardController.tapKey(args.optString("key", ""))
             "ui.check_send" -> ImeKeyboardController.checkAndMaybeSend(
@@ -423,23 +427,23 @@ class AgentToolExecutor(
                 startY = args.optDouble("start_y", 1200.0).toFloat(),
                 endX = args.optDouble("end_x", 500.0).toFloat(),
                 endY = args.optDouble("end_y", 400.0).toFloat(),
-                durationMs = args.optLong("duration_ms", 360L),
-                curved = args.optBoolean("curved", true)
+                durationMs = args.optLong("duration_ms", 110L),
+                curved = args.optBoolean("curved", false)
             )
             "ui.drag" -> AccessibilityController.dragAndDrop(
                 startX = args.optDouble("start_x", 300.0).toFloat(),
                 startY = args.optDouble("start_y", 1000.0).toFloat(),
                 endX = args.optDouble("end_x", 700.0).toFloat(),
                 endY = args.optDouble("end_y", 600.0).toFloat(),
-                holdMs = args.optLong("hold_ms", 320L),
-                moveMs = args.optLong("move_ms", 520L)
+                holdMs = args.optLong("hold_ms", 150L),
+                moveMs = args.optLong("move_ms", 180L)
             )
             "ui.pinch" -> AccessibilityController.pinchZoom(
                 direction = args.optString("direction", "in"),
                 centerX = if (args.has("center_x")) args.optDouble("center_x", -1.0).toFloat() else -1f,
                 centerY = if (args.has("center_y")) args.optDouble("center_y", -1.0).toFloat() else -1f,
                 distancePx = args.optDouble("distance_px", 220.0).toFloat(),
-                durationMs = args.optLong("duration_ms", 420L)
+                durationMs = args.optLong("duration_ms", 140L)
             )
 
             // File System & Workspace tools
@@ -533,21 +537,23 @@ class AgentToolExecutor(
         val summary = result.lines().firstOrNull { it.trim().isNotBlank() && it.trim() != "{" }?.take(140) ?: result.take(140)
         AgentRepository.recordToolLog(toolName, summary, isError = isErr)
         SafetyPolicyManager.recordAction(toolName, if (isErr) "error" else "ok", summary, isError = isErr)
-        runCatching {
-            db.taskDao().insertToolLog(
-                ToolExecutionLogEntity(
-                    id = "log_${UUID.randomUUID().toString().take(10)}",
-                    taskId = taskId,
-                    stepIndex = stepIndex,
-                    toolName = toolName,
-                    argsSummary = args.toString().take(300),
-                    resultSummary = summary,
-                    isError = isErr,
-                    requiredApproval = requiredApproval,
-                    approved = approved,
-                    durationMs = durationMs
+        auditScope.launch {
+            runCatching {
+                db.taskDao().insertToolLog(
+                    ToolExecutionLogEntity(
+                        id = "log_${UUID.randomUUID().toString().take(10)}",
+                        taskId = taskId,
+                        stepIndex = stepIndex,
+                        toolName = toolName,
+                        argsSummary = args.toString().take(300),
+                        resultSummary = summary,
+                        isError = isErr,
+                        requiredApproval = requiredApproval,
+                        approved = approved,
+                        durationMs = durationMs
+                    )
                 )
-            )
+            }
         }
     }
 

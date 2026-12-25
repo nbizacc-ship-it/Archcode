@@ -42,6 +42,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -78,7 +79,8 @@ class LocalHttpProxyServer(
         stop()
         val socket = ServerSocket().apply {
             reuseAddress = true
-            bind(InetSocketAddress(port), 50)
+            // Bind strictly to loopback so no other device on Wi-Fi/LAN can reach local agent routes
+            bind(InetSocketAddress(InetAddress.getLoopbackAddress(), port), 50)
         }
         serverSocket = socket
         acceptJob = scope.launch {
@@ -124,9 +126,21 @@ class LocalHttpProxyServer(
             val input = BufferedInputStream(s.getInputStream())
             val output = BufferedOutputStream(s.getOutputStream())
             val request = readHttpRequest(input) ?: return
+            val originHeader = request.headers["origin"]
+            val allowedOrigin = allowedCorsOriginFor(originHeader, port)
 
             if (request.method == "OPTIONS") {
-                writeResponse(output, 204, "text/plain", ByteArray(0))
+                if (!originHeader.isNullOrBlank() && allowedOrigin == null) {
+                    writeJson(output, 403, JSONObject().put("error", "Forbidden cross-origin request.").toString(), null)
+                    return
+                }
+                writeResponse(output, 204, "text/plain", ByteArray(0), allowedOrigin)
+                return
+            }
+
+            // Block cross-origin state-changing requests from arbitrary websites open in the browser
+            if (request.method == "POST" && !originHeader.isNullOrBlank() && allowedOrigin == null) {
+                writeJson(output, 403, JSONObject().put("error", "Forbidden cross-origin request.").toString(), null)
                 return
             }
 
@@ -293,7 +307,11 @@ class LocalHttpProxyServer(
                 }
 
                 request.method == "POST" && request.path == "/api/providers" -> {
-                    val body = JSONObject(request.body)
+                    val body = runCatching { JSONObject(request.body) }.getOrNull()
+                    if (body == null) {
+                        writeJson(output, 400, JSONObject().put("error", "Invalid JSON body").toString(), allowedOrigin)
+                        return
+                    }
                     val id = body.optString("id")
                     val existing = db.providerConfigDao().getById(id)
                     if (existing != null) {
@@ -304,9 +322,9 @@ class LocalHttpProxyServer(
                         )
                         db.providerConfigDao().upsert(updated)
                         ProxyRuntimeManager.appendLog("POST", "/api/providers", "Updated ${updated.name}")
-                        writeJson(output, 200, JSONObject().put("ok", true).toString())
+                        writeJson(output, 200, JSONObject().put("ok", true).toString(), allowedOrigin)
                     } else {
-                        writeJson(output, 404, JSONObject().put("error", "Provider not found").toString())
+                        writeJson(output, 404, JSONObject().put("error", "Provider not found").toString(), allowedOrigin)
                     }
                 }
 
@@ -427,7 +445,8 @@ class LocalHttpProxyServer(
             val headers = "HTTP/1.1 200 OK\r\n" +
                 "Content-Type: text/event-stream; charset=utf-8\r\n" +
                 "Cache-Control: no-cache\r\n" +
-                "Access-Control-Allow-Origin: *\r\n" +
+                "X-Content-Type-Options: nosniff\r\n" +
+                "Referrer-Policy: no-referrer\r\n" +
                 "Connection: close\r\n\r\n"
             output.write(headers.toByteArray(StandardCharsets.UTF_8))
             output.flush()
@@ -745,7 +764,8 @@ class LocalHttpProxyServer(
                     append("<p>No files saved in workspace yet. Ask OpenCode or Agent in chat to build a website or save a document!</p>")
                 } else {
                     files.forEach { f ->
-                        append("<div class='row'><a href='/preview/${f.path}'>${f.path}</a><span>${f.sizeBytes} B</span></div>")
+                        val safePath = escapeHtml(f.path)
+                        append("<div class='row'><a href='/preview/$safePath'>$safePath</a><span>${f.sizeBytes} B</span></div>")
                     }
                 }
                 append("</div></body></html>")
@@ -758,7 +778,8 @@ class LocalHttpProxyServer(
             ?.takeIf { it.exists() && it.isFile }
             ?: resolveSharedOpenCodeFile(decodedRel)?.takeIf { it.exists() && it.isFile }
         if (target == null) {
-            val notFoundHtml = "<!DOCTYPE html><html><body style='background:#11111b;color:#cdd6f4;font-family:monospace;padding:24px;'><h3>404 · File not found in workspace</h3><p>$decodedRel</p><p><a href='/preview/' style='color:#89b4fa;'>Browse workspace</a> · <a href='/' style='color:#fab387;'>Back to Chat</a></p></body></html>"
+            val safeRel = escapeHtml(decodedRel)
+            val notFoundHtml = "<!DOCTYPE html><html><body style='background:#11111b;color:#cdd6f4;font-family:monospace;padding:24px;'><h3>404 · File not found in workspace</h3><p>$safeRel</p><p><a href='/preview/' style='color:#89b4fa;'>Browse workspace</a> · <a href='/' style='color:#fab387;'>Back to Chat</a></p></body></html>"
             writeResponse(output, 404, "text/html; charset=utf-8", notFoundHtml.toByteArray(StandardCharsets.UTF_8))
             return
         }
@@ -1273,7 +1294,8 @@ class LocalHttpProxyServer(
                 val headers = "HTTP/1.1 200 OK\r\n" +
                     "Content-Type: text/event-stream; charset=utf-8\r\n" +
                     "Cache-Control: no-cache\r\n" +
-                    "Access-Control-Allow-Origin: *\r\n" +
+                    "X-Content-Type-Options: nosniff\r\n" +
+                    "Referrer-Policy: no-referrer\r\n" +
                     "Connection: close\r\n\r\n"
                 output.write(headers.toByteArray(StandardCharsets.UTF_8))
                 output.flush()
@@ -1780,7 +1802,8 @@ class LocalHttpProxyServer(
         val headers = "HTTP/1.1 200 OK\r\n" +
             "Content-Type: text/event-stream; charset=utf-8\r\n" +
             "Cache-Control: no-cache\r\n" +
-            "Access-Control-Allow-Origin: *\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
+            "Referrer-Policy: no-referrer\r\n" +
             "Connection: close\r\n\r\n"
         output.write(headers.toByteArray(StandardCharsets.UTF_8))
         output.flush()
@@ -1866,7 +1889,8 @@ class LocalHttpProxyServer(
         val headers = "HTTP/1.1 200 OK\r\n" +
             "Content-Type: text/event-stream; charset=utf-8\r\n" +
             "Cache-Control: no-cache\r\n" +
-            "Access-Control-Allow-Origin: *\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
+            "Referrer-Policy: no-referrer\r\n" +
             "Connection: close\r\n\r\n"
         output.write(headers.toByteArray(StandardCharsets.UTF_8))
         output.flush()
@@ -1877,24 +1901,40 @@ class LocalHttpProxyServer(
         }
     }
 
-    private fun writeJson(output: OutputStream, status: Int, json: String) {
-        writeResponse(output, status, "application/json; charset=utf-8", json.toByteArray(StandardCharsets.UTF_8))
+    private fun writeJson(output: OutputStream, status: Int, json: String, allowedOrigin: String? = null) {
+        writeResponse(output, status, "application/json; charset=utf-8", json.toByteArray(StandardCharsets.UTF_8), allowedOrigin)
     }
 
-    private fun writeResponse(output: OutputStream, status: Int, contentType: String, body: ByteArray) {
+    private fun writeResponse(
+        output: OutputStream,
+        status: Int,
+        contentType: String,
+        body: ByteArray,
+        allowedOrigin: String? = null
+    ) {
         val reason = when (status) {
             200 -> "OK"
             204 -> "No Content"
             400 -> "Bad Request"
             401 -> "Unauthorized"
+            403 -> "Forbidden"
             404 -> "Not Found"
+            413 -> "Payload Too Large"
             502 -> "Bad Gateway"
             else -> "Error"
+        }
+        val corsHeader = if (!allowedOrigin.isNullOrBlank()) {
+            "Access-Control-Allow-Origin: $allowedOrigin\r\nVary: Origin\r\n"
+        } else {
+            ""
         }
         val headers = "HTTP/1.1 $status $reason\r\n" +
             "Content-Type: $contentType\r\n" +
             "Content-Length: ${body.size}\r\n" +
-            "Access-Control-Allow-Origin: *\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
+            "X-Frame-Options: DENY\r\n" +
+            "Referrer-Policy: no-referrer\r\n" +
+            corsHeader +
             "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
             "Access-Control-Allow-Headers: Content-Type, Authorization, x-api-key, anthropic-version\r\n" +
             "Connection: close\r\n\r\n"
@@ -1929,10 +1969,12 @@ class LocalHttpProxyServer(
                         break
                     }
                 } else {
+                    if (lineCount >= MAX_HEADER_COUNT) return null
                     headerLines.add(rawLine)
                     lineCount++
                 }
             } else {
+                if (headerBuf.size() >= MAX_HEADER_LINE_BYTES) return null
                 headerBuf.write(cur)
             }
         }
@@ -1950,6 +1992,7 @@ class LocalHttpProxyServer(
             }
         }
         val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+        if (contentLength < 0 || contentLength > MAX_REQUEST_BODY_BYTES) return null
         val bodyBytes = ByteArray(contentLength)
         var readTotal = 0
         while (readTotal < contentLength) {
@@ -1963,5 +2006,31 @@ class LocalHttpProxyServer(
             headers = headers,
             body = String(bodyBytes, 0, readTotal, StandardCharsets.UTF_8)
         )
+    }
+
+    companion object {
+        private const val MAX_HEADER_COUNT = 128
+        private const val MAX_HEADER_LINE_BYTES = 8 * 1024
+        private const val MAX_REQUEST_BODY_BYTES = 10 * 1024 * 1024
+
+        internal fun escapeHtml(raw: String): String = buildString(raw.length) {
+            for (ch in raw) {
+                when (ch) {
+                    '&' -> append("&amp;")
+                    '<' -> append("&lt;")
+                    '>' -> append("&gt;")
+                    '"' -> append("&quot;")
+                    '\'' -> append("&#39;")
+                    else -> append(ch)
+                }
+            }
+        }
+
+        internal fun allowedCorsOriginFor(origin: String?, port: Int): String? {
+            if (origin.isNullOrBlank()) return null
+            val trimmed = origin.trim().trimEnd('/')
+            val allowed = setOf("http://127.0.0.1:$port", "http://localhost:$port")
+            return trimmed.takeIf { it in allowed }
+        }
     }
 }

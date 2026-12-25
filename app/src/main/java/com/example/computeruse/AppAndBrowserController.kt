@@ -20,6 +20,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.InetAddress
+import java.net.URI
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -33,7 +35,8 @@ class AppAndBrowserController(
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(18, TimeUnit.SECONDS)
-        .followRedirects(true)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 
     fun getDeviceInfo(): String {
@@ -195,14 +198,14 @@ class AppAndBrowserController(
         }.toString(2)
     }
 
-    private suspend fun waitForForegroundPackage(expectedPkg: String, maxWaitMs: Long = 1800L): Boolean {
+    private suspend fun waitForForegroundPackage(expectedPkg: String, maxWaitMs: Long = 600L): Boolean {
         if (ArchCodeAccessibilityService.instance == null) return false
         var elapsed = 0L
         while (elapsed < maxWaitMs) {
             val active = ArchCodeAccessibilityService.runtimeState.value.activePackage
             if (active.equals(expectedPkg, ignoreCase = true)) return true
-            delay(120)
-            elapsed += 120
+            delay(25)
+            elapsed += 25
         }
         return ArchCodeAccessibilityService.runtimeState.value.activePackage.equals(expectedPkg, ignoreCase = true)
     }
@@ -232,55 +235,118 @@ class AppAndBrowserController(
     }
 
     suspend fun getPageContent(rawUrl: String): String = withContext(Dispatchers.IO) {
-        val url = rawUrl.trim()
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            return@withContext JSONObject().put("ok", false).put("error", "URL must start with http:// or https://").toString(2)
-        }
+        var currentUrl = rawUrl.trim()
         runCatching {
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", "ArchCode-ComputerUse/1.0")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                val title = Regex("<title[^>]*>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE)
-                    .find(raw)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-                val links = Regex("""href\s*=\s*["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
-                    .findAll(raw)
-                    .map { it.groupValues[1] }
-                    .distinct()
-                    .take(15)
-                    .toList()
-                val cleaned = if (resp.header("Content-Type").orEmpty().contains("html", ignoreCase = true)) {
-                    raw.replace(Regex("<script[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), " ")
-                        .replace(Regex("<style[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
-                        .replace(Regex("<[^>]+>"), " ")
-                        .replace("&amp;", "&")
-                        .replace("&lt;", "<")
-                        .replace("&gt;", ">")
-                        .replace("&quot;", "\"")
-                        .replace(Regex("\\s+"), " ")
-                        .trim()
-                } else {
-                    raw
+            var hop = 0
+            while (true) {
+                val blockReason = validatePublicHttpUrl(currentUrl)
+                if (blockReason != null) {
+                    return@withContext JSONObject().put("ok", false).put("error", blockReason).toString(2)
                 }
-                JSONObject().apply {
-                    put("ok", resp.isSuccessful)
-                    put("status", resp.code)
-                    put("url", url)
-                    if (title.isNotBlank()) put("title", title)
-                    put("links", JSONArray(links))
-                    put("content", cleaned.take(7000))
-                }.toString(2)
+                val req = Request.Builder()
+                    .url(currentUrl)
+                    .header("User-Agent", "ArchCode-ComputerUse/1.0")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.code in setOf(301, 302, 303, 307, 308)) {
+                        val loc = resp.header("Location")?.trim().orEmpty()
+                        if (loc.isBlank() || hop >= 3) {
+                            return@withContext JSONObject().put("ok", false).put("error", "Too many or empty redirects.").toString(2)
+                        }
+                        currentUrl = URI(currentUrl).resolve(loc).toString()
+                        hop++
+                        return@use
+                    }
+                    val stream = resp.body?.byteStream()
+                    val buf = java.io.ByteArrayOutputStream()
+                    if (stream != null) {
+                        val chunk = ByteArray(8192)
+                        var total = 0
+                        while (total < MAX_FETCH_BYTES) {
+                            val read = stream.read(chunk, 0, minOf(chunk.size, MAX_FETCH_BYTES - total))
+                            if (read <= 0) break
+                            buf.write(chunk, 0, read)
+                            total += read
+                        }
+                    }
+                    val raw = buf.toString("UTF-8")
+                    val title = Regex("<title[^>]*>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE)
+                        .find(raw)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                    val links = Regex("""href\s*=\s*["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+                        .findAll(raw)
+                        .map { it.groupValues[1] }
+                        .distinct()
+                        .take(15)
+                        .toList()
+                    val cleaned = if (resp.header("Content-Type").orEmpty().contains("html", ignoreCase = true)) {
+                        raw.replace(Regex("<script[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), " ")
+                            .replace(Regex("<style[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
+                            .replace(Regex("<[^>]+>"), " ")
+                            .replace("&amp;", "&")
+                            .replace("&lt;", "<")
+                            .replace("&gt;", ">")
+                            .replace("&quot;", "\"")
+                            .replace(Regex("\\s+"), " ")
+                            .trim()
+                    } else {
+                        raw
+                    }
+                    return@withContext JSONObject().apply {
+                        put("ok", resp.isSuccessful)
+                        put("status", resp.code)
+                        put("url", currentUrl)
+                        if (title.isNotBlank()) put("title", title)
+                        put("links", JSONArray(links))
+                        put("content", cleaned.take(7000))
+                    }.toString(2)
+                }
             }
+            @Suppress("UNREACHABLE_CODE")
+            JSONObject().put("ok", false).put("error", "Redirect loop terminated.").toString(2)
         }.getOrElse {
             JSONObject().put("ok", false).put("error", "Failed to fetch URL: ${it.message}").toString(2)
         }
     }
 
     suspend fun waitMs(ms: Long): String {
-        val clamped = ms.coerceIn(100L, 15_000L)
+        val clamped = ms.coerceIn(10L, 15_000L)
         delay(clamped)
         return JSONObject().put("ok", true).put("waited_ms", clamped).toString(2)
+    }
+
+    companion object {
+        private const val MAX_FETCH_BYTES = 512 * 1024
+
+        internal fun isDisallowedIpAddress(ip: InetAddress): Boolean {
+            if (ip.isAnyLocalAddress || ip.isLoopbackAddress || ip.isLinkLocalAddress || ip.isSiteLocalAddress || ip.isMulticastAddress) {
+                return true
+            }
+            val bytes = ip.address
+            if (bytes.size == 16) {
+                // Block IPv6 unique local addresses (fc00::/7)
+                if ((bytes[0].toInt() and 0xFE) == 0xFC) return true
+            }
+            return false
+        }
+
+        internal fun validatePublicHttpUrl(rawUrl: String): String? {
+            val uri = runCatching { URI(rawUrl.trim()) }.getOrNull()
+                ?: return "Invalid URL syntax."
+            val scheme = uri.scheme?.lowercase().orEmpty()
+            if (scheme != "http" && scheme != "https") {
+                return "Only http:// and https:// URLs are allowed."
+            }
+            val host = uri.host?.lowercase()?.trim().orEmpty()
+            if (host.isBlank()) return "URL must include a hostname."
+            if (host == "localhost" || host.endsWith(".localhost") || host == "metadata.google.internal") {
+                return "Fetching local or metadata addresses is blocked."
+            }
+            val resolved = runCatching { InetAddress.getAllByName(host) }.getOrNull()
+                ?: return null
+            if (resolved.any { isDisallowedIpAddress(it) }) {
+                return "Fetching private, loopback, or link-local IP addresses is blocked."
+            }
+            return null
+        }
     }
 }

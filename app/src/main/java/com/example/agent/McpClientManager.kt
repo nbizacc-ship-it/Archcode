@@ -115,7 +115,27 @@ class McpClientManager {
         }
     }
 
+    private fun validateMcpUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        val uri = runCatching { java.net.URI(trimmed) }.getOrNull()
+            ?: error("Invalid MCP server URL.")
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if (scheme != "https" && scheme != "http") {
+            error("MCP server URL must use https:// or http://.")
+        }
+        val host = uri.host?.lowercase().orEmpty()
+        if (host.isBlank()) error("MCP server URL must include a host.")
+        if (host == "169.254.169.254" || host == "metadata.google.internal") {
+            error("Blocked cloud metadata address in MCP URL.")
+        }
+        if (scheme == "http" && host != "127.0.0.1" && host != "localhost") {
+            error("Remote MCP servers must use https:// (http:// is allowed only for localhost/127.0.0.1).")
+        }
+        return trimmed
+    }
+
     private fun initializeSession(server: McpServerConfig): String? {
+        val safeUrl = runCatching { validateMcpUrl(server.url) }.getOrNull() ?: return null
         val initReq = JSONObject().apply {
             put("jsonrpc", "2.0")
             put("id", rpcId.getAndIncrement())
@@ -134,7 +154,7 @@ class McpClientManager {
         }
         return runCatching {
             val builder = Request.Builder()
-                .url(server.url.trim())
+                .url(safeUrl)
                 .addHeader("Content-Type", "application/json")
                 .addHeader("Accept", "application/json, text/event-stream")
                 .post(initReq.toString().toRequestBody("application/json".toMediaType()))
@@ -152,8 +172,9 @@ class McpClientManager {
         payload: JSONObject,
         sessionId: String?
     ): Result<JSONObject> = runCatching {
+        val safeUrl = validateMcpUrl(server.url)
         val builder = Request.Builder()
-            .url(server.url.trim())
+            .url(safeUrl)
             .addHeader("Content-Type", "application/json")
             .addHeader("Accept", "application/json, text/event-stream")
             .post(payload.toString().toRequestBody("application/json".toMediaType()))

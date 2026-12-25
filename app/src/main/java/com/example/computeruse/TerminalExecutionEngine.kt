@@ -228,18 +228,28 @@ class TerminalExecutionEngine(private val context: Context) {
         val processesFlow: StateFlow<List<TerminalProcessInfo>> = _processesFlow.asStateFlow()
 
         private val BLOCKED_PATTERNS = listOf(
-            Regex("""\brm\s+-rf\s+/"""),
-            Regex("""\bsu\b"""),
+            Regex("""\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+/"""),
+            Regex("""\brm\s+-[a-z]*f[a-z]*r[a-z]*\s+/"""),
+            Regex("""(/system/(x)?bin/)?\bsu\b"""),
             Regex("""\bmkfs\b"""),
             Regex("""\bdd\s+.*of=/dev/"""),
             Regex(""">(\s*)/dev/block"""),
             Regex("""\breboot\b|\bshutdown\b"""),
+            Regex("""\b(curl|wget)\b[^|]*\|\s*(sh|bash)\b"""),
+            Regex("""\bpm\s+uninstall\b"""),
+            Regex("""\bsetprop\b"""),
+            Regex("""\bchmod\s+777\s+/"""),
             Regex(""":\(\)\s*\{""")
         )
 
         fun checkSafetyBlocklist(cmd: String): String? {
-            val lower = cmd.lowercase()
-            return BLOCKED_PATTERNS.firstOrNull { it.containsMatchIn(lower) }?.let {
+            // Strip simple shell quote/backslash obfuscation (e.g. r\m, r""m) before matching
+            val normalized = cmd
+                .replace("\\", "")
+                .replace("\"", "")
+                .replace("'", "")
+                .lowercase()
+            return BLOCKED_PATTERNS.firstOrNull { it.containsMatchIn(normalized) }?.let {
                 "Blocked privileged or destructive shell pattern"
             }
         }

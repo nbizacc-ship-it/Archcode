@@ -13,8 +13,11 @@ import com.example.data.network.SandboxGeminiProvider
 import com.example.data.network.SimpleChatTurn
 import com.example.data.network.StreamChunkEvent
 import com.google.firebase.FirebaseApp
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -39,6 +42,7 @@ class ComputerUseEngine(
     private val appContext = context.applicationContext
     private val db = AppDatabase.getInstance(appContext)
     private val sandboxGemini = SandboxGeminiProvider(appContext)
+    private val auditIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val toolExecutor = AgentToolExecutor(appContext, port)
 
     private val upstreamClient = OkHttpClient.Builder()
@@ -120,7 +124,7 @@ class ComputerUseEngine(
         var attachFreshScreenshot = false
 
         if (taskId != null) {
-            upsertTaskEntity(
+            upsertTaskEntityAsync(
                 id = taskId,
                 goal = goal,
                 status = "RUNNING",
@@ -228,7 +232,7 @@ class ComputerUseEngine(
                 callbacks.onReasoningStep(step, reasoningNote.take(220), calls.first().name)
                 SafetyPolicyManager.updateTaskProgress(reasoningNote.take(220), "Running ${calls.first().name}")
                 if (taskId != null) {
-                    upsertTaskEntity(
+                    upsertTaskEntityAsync(
                         id = taskId,
                         goal = goal,
                         status = "RUNNING",
@@ -316,7 +320,7 @@ class ComputerUseEngine(
                 }
 
                 if (taskId != null) {
-                    saveCheckpoint(
+                    saveCheckpointAsync(
                         taskId = taskId,
                         step = step,
                         pkg = ArchCodeAccessibilityService.runtimeState.value.activePackage,
@@ -623,7 +627,7 @@ class ComputerUseEngine(
 
             // Retry with ultra-compact payload (no tool schemas + trimmed history) on prompt-too-long or 429
             if (code !in 200..299 && (code == 413 || isPromptTooLongMessage(raw) || (isGoogleAiStudio && code == 429))) {
-                if (code == 429) delay(1200L)
+                if (code == 429) delay(350L)
                 val ultraTrimmed = trimHistory(history, maxTotalChars = 6_000, maxToolChars = 1_400)
                 val retry = execRequest(
                     buildPayload(
@@ -736,6 +740,33 @@ class ComputerUseEngine(
                     updatedAtMs = System.currentTimeMillis()
                 )
             )
+        }
+    }
+
+    private fun upsertTaskEntityAsync(
+        id: String,
+        goal: String,
+        status: String,
+        modelId: String,
+        reasoning: String,
+        action: String,
+        step: Int,
+        maxSteps: Int,
+        finalReport: String = ""
+    ) {
+        auditIoScope.launch {
+            upsertTaskEntity(id, goal, status, modelId, reasoning, action, step, maxSteps, finalReport)
+        }
+    }
+
+    private fun saveCheckpointAsync(
+        taskId: String,
+        step: Int,
+        pkg: String,
+        summary: String
+    ) {
+        auditIoScope.launch {
+            saveCheckpoint(taskId, step, pkg, summary)
         }
     }
 

@@ -78,10 +78,10 @@ object ScreenCaptureManager {
         var captureSource = "media_projection"
         val bitmap: Bitmap = if (reader != null && activeProjection != null) {
             var image: Image? = null
-            for (attempt in 0 until 8) {
+            for (attempt in 0 until 10) {
                 image = runCatching { reader.acquireLatestImage() }.getOrNull()
                 if (image != null) break
-                delay(100)
+                delay(16)
             }
 
             if (image == null) {

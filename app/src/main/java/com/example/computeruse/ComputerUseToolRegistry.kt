@@ -229,7 +229,7 @@ object ComputerUseToolRegistry {
                 ToolParamSpec("view_id", "string", "Optional view_id of the input field"),
                 ToolParamSpec("clear_first", "boolean", "Replace existing text (default true)"),
                 ToolParamSpec("submit", "boolean", "Trigger IME submit/Enter after typing (default false)"),
-                ToolParamSpec("human_like", "boolean", "Type smoothly in natural chunks with pauses (default true)")
+                ToolParamSpec("human_like", "boolean", "Type in chunks with tiny pauses instead of instant atomic entry (default false)")
             ),
             riskLevel = ToolRiskLevel.UI_ACTION,
             permissionReq = ToolPermissionReq.ACCESSIBILITY
@@ -255,8 +255,8 @@ object ComputerUseToolRegistry {
                 ToolParamSpec("start_y", "number", "Start Y px", required = true),
                 ToolParamSpec("end_x", "number", "End X px", required = true),
                 ToolParamSpec("end_y", "number", "End Y px", required = true),
-                ToolParamSpec("duration_ms", "integer", "Swipe duration ms (default 360)"),
-                ToolParamSpec("curved", "boolean", "Use natural curved Bezier path (default true)")
+                ToolParamSpec("duration_ms", "integer", "Swipe duration ms (default 110)"),
+                ToolParamSpec("curved", "boolean", "Use curved Bezier path (default false)")
             ),
             riskLevel = ToolRiskLevel.UI_ACTION,
             permissionReq = ToolPermissionReq.ACCESSIBILITY
@@ -272,7 +272,7 @@ object ComputerUseToolRegistry {
                 ToolParamSpec("view_id", "string", "Element view_id"),
                 ToolParamSpec("x", "number", "Screen X coordinate in px"),
                 ToolParamSpec("y", "number", "Screen Y coordinate in px"),
-                ToolParamSpec("interval_ms", "integer", "Gap between taps in ms (default 105)")
+                ToolParamSpec("interval_ms", "integer", "Gap between taps in ms (default 40)")
             ),
             riskLevel = ToolRiskLevel.UI_ACTION,
             permissionReq = ToolPermissionReq.ACCESSIBILITY
@@ -287,8 +287,8 @@ object ComputerUseToolRegistry {
                 ToolParamSpec("start_y", "number", "Start Y px", required = true),
                 ToolParamSpec("end_x", "number", "End X px", required = true),
                 ToolParamSpec("end_y", "number", "End Y px", required = true),
-                ToolParamSpec("hold_ms", "integer", "Initial hold ms before drag (default 320)"),
-                ToolParamSpec("move_ms", "integer", "Drag travel duration ms (default 520)")
+                ToolParamSpec("hold_ms", "integer", "Initial hold ms before drag (default 150)"),
+                ToolParamSpec("move_ms", "integer", "Drag travel duration ms (default 180)")
             ),
             riskLevel = ToolRiskLevel.UI_ACTION,
             permissionReq = ToolPermissionReq.ACCESSIBILITY
@@ -303,7 +303,7 @@ object ComputerUseToolRegistry {
                 ToolParamSpec("center_x", "number", "Optional center X px"),
                 ToolParamSpec("center_y", "number", "Optional center Y px"),
                 ToolParamSpec("distance_px", "number", "Spread radius in px (default 220)"),
-                ToolParamSpec("duration_ms", "integer", "Pinch duration ms (default 420)")
+                ToolParamSpec("duration_ms", "integer", "Pinch duration ms (default 140)")
             ),
             riskLevel = ToolRiskLevel.UI_ACTION,
             permissionReq = ToolPermissionReq.ACCESSIBILITY
@@ -626,7 +626,7 @@ object ComputerUseToolRegistry {
                 ToolParamSpec("view_id", "string", "Optional view_id of the input field"),
                 ToolParamSpec("clear_first", "boolean", "Clear existing text before typing (default true)"),
                 ToolParamSpec("auto_send", "boolean", "After typing, check and tap the enabled Send button or Gboard action key (default false)"),
-                ToolParamSpec("human_like", "boolean", "Use natural human pacing between key taps (default true)")
+                ToolParamSpec("human_like", "boolean", "Use physical Gboard key taps with pacing instead of instant entry (default false)")
             ),
             riskLevel = ToolRiskLevel.UI_ACTION,
             permissionReq = ToolPermissionReq.ACCESSIBILITY,

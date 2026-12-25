@@ -365,10 +365,11 @@
     function renderHeroChips(st) {
       const box = document.getElementById("heroStatusChips");
       if (!st || !box) return;
+      const toolsCount = Number.isFinite(Number(st.toolsCount)) ? Number(st.toolsCount) : 27;
       box.innerHTML = `
         <span class="badge ${st.accessibilityBound ? "ok" : "warn"}">${st.accessibilityBound ? "Accessibility: BOUND" : "Accessibility: OFF"}</span>
         <span class="badge ${st.screenCaptureActive ? "ok" : "warn"}">${st.screenCaptureActive ? "Screen Vision: LIVE" : "Screen Vision: OFF"}</span>
-        <span class="badge ok">Tools: ${st.toolsCount || 27}</span>
+        <span class="badge ok">Tools: ${escapeHtml(toolsCount)}</span>
         ${st.isTaskRunning ? `<span class="badge ok">RUNNING: ${escapeHtml(st.activeTaskCurrentAction || "")}</span>` : ""}
       `;
     }
@@ -413,7 +414,25 @@
     }
 
     function escapeHtml(str) {
-      return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function safeUrl(raw, allowRelativePreview = true) {
+      const s = String(raw || "").trim();
+      if (!s) return "";
+      if (allowRelativePreview && s.startsWith("/preview/") && !s.startsWith("//")) return s;
+      try {
+        const parsed = new URL(s, window.location.origin);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+          return parsed.href;
+        }
+      } catch (_) {}
+      return "";
     }
 
     function renderAssistantText(el, text) {
@@ -434,13 +453,15 @@
 
       const urls = [...new Set((text.match(/https?:\/\/[^\s)\]>'"`]+/g) || []).map(u => u.replace(/[.,;!]+$/, "")))];
       urls.slice(0, 4).forEach(u => {
+        const safe = safeUrl(u, false);
+        if (!safe) return;
         const a = document.createElement("a");
         a.className = "link-pill";
-        a.href = u;
+        a.href = safe;
         a.target = "_blank";
-        a.rel = "noopener";
-        const isLocal = u.includes("127.0.0.1") || u.includes("localhost");
-        a.textContent = isLocal ? ("Open Live Website (" + u.replace(/^https?:\/\/[^/]+/, "") + ") ↗") : ("Open " + u.slice(0, 32) + " ↗");
+        a.rel = "noopener noreferrer";
+        const isLocal = safe.includes("127.0.0.1") || safe.includes("localhost");
+        a.textContent = isLocal ? ("Open Live Website (" + safe.replace(/^https?:\/\/[^/]+/, "") + ") ↗") : ("Open " + safe.slice(0, 32) + " ↗");
         linkBar.appendChild(a);
       });
     }
@@ -570,6 +591,7 @@
     async function openKeys() {
       document.getElementById("keysModal").classList.add("open");
       const res = await fetch("/api/providers");
+      if (!res.ok) return;
       const providers = await res.json();
       const list = document.getElementById("providerList");
       list.innerHTML = "";
@@ -579,26 +601,39 @@
         const isZeroKey = p.id === "pollinations" || (p.id === "sandbox_gemini" && p.hasKey);
         const badgeText = isZeroKey ? "ZERO-KEY READY" : (p.id === "ollama" ? "LOCAL :11434" : (p.hasKey ? "KEY SET" : "OPTIONAL KEY"));
         const badgeClass = (isZeroKey || p.hasKey) && p.id !== "ollama" ? "ok" : "warn";
-        const keyControls = (p.id === "pollinations" || p.id === "sandbox_gemini")
-          ? `<div style="font-size:11px;color:var(--green);">Zero-key engine active (no API key required).</div>`
-          : `<div style="display:flex;gap:6px;">
-              <input type="password" placeholder="Optional free API key..." id="key_${p.id}" style="flex:1;" />
-              <button class="primary" onclick="saveKey('${p.id}')">Save</button>
-            </div>`;
         row.innerHTML = `
           <div class="provider-head">
-            <strong>${p.name} (${p.shortTag})</strong>
+            <strong>${escapeHtml(p.name)} (${escapeHtml(p.shortTag)})</strong>
             <span class="badge ${badgeClass}">${badgeText}</span>
           </div>
-          <div style="font-size:11px;color:var(--muted);">${p.signupHint}</div>
-          ${keyControls}
+          <div style="font-size:11px;color:var(--muted);">${escapeHtml(p.signupHint || "")}</div>
         `;
+        if (p.id === "pollinations" || p.id === "sandbox_gemini") {
+          const note = document.createElement("div");
+          note.style.cssText = "font-size:11px;color:var(--green);";
+          note.textContent = "Zero-key engine active (no API key required).";
+          row.appendChild(note);
+        } else {
+          const controls = document.createElement("div");
+          controls.style.cssText = "display:flex;gap:6px;";
+          const input = document.createElement("input");
+          input.type = "password";
+          input.placeholder = "Optional free API key...";
+          input.autocomplete = "off";
+          input.style.flex = "1";
+          const saveBtn = document.createElement("button");
+          saveBtn.className = "primary";
+          saveBtn.textContent = "Save";
+          saveBtn.addEventListener("click", () => saveKey(p.id, input.value.trim()));
+          controls.appendChild(input);
+          controls.appendChild(saveBtn);
+          row.appendChild(controls);
+        }
         list.appendChild(row);
       });
     }
 
-    async function saveKey(id) {
-      const val = document.getElementById("key_" + id).value.trim();
+    async function saveKey(id, val) {
       await fetch("/api/providers", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -667,21 +702,26 @@
       body.innerHTML = "";
 
       if (currentAgentTab === "computer_use") {
+        const toolsCount = Number.isFinite(Number(cu?.toolsCount)) ? Number(cu.toolsCount) : 27;
+        const safCount = Array.isArray(cu?.grantedSafFolders) ? cu.grantedSafFolders.length : 0;
         const topRow = document.createElement("div");
         topRow.className = "provider-row";
         topRow.innerHTML = `
           <div class="provider-head">
-            <strong>Autonomous Mobile Computer Use Engine (${cu?.toolsCount || 27} Tools)</strong>
-            <button class="danger" onclick="emergencyStop()">STOP ALL</button>
+            <strong>Autonomous Mobile Computer Use Engine (${escapeHtml(toolsCount)} Tools)</strong>
+            <button class="danger" id="cuStopAllBtn">STOP ALL</button>
           </div>
-          <label class="check"><input type="checkbox" ${st.allowComputerUse ? "checked" : ""} onchange="postAgent({allowComputerUse:this.checked})"> Enable Accessibility UI, Screen Vision, SAF &amp; Shell Tools</label>
-          <label class="check"><input type="checkbox" ${st.requireApprovalForConsequential ? "checked" : ""} onchange="postAgent({requireApprovalForConsequential:this.checked})"> Require Approval Before Consequential Actions</label>
+          <label class="check"><input type="checkbox" id="cuEnableChk" ${st.allowComputerUse ? "checked" : ""}> Enable Accessibility UI, Screen Vision, SAF &amp; Shell Tools</label>
+          <label class="check"><input type="checkbox" id="cuApprovalChk" ${st.requireApprovalForConsequential ? "checked" : ""}> Require Approval Before Consequential Actions</label>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
             <span class="badge ${cu?.accessibilityBound ? "ok" : "warn"}">${cu?.accessibilityBound ? "Accessibility Bound" : "Enable Accessibility in Android App"}</span>
             <span class="badge ${cu?.screenCaptureActive ? "ok" : "warn"}">${cu?.screenCaptureActive ? "MediaProjection Active" : "Grant Screen Vision in Android App"}</span>
-            <span class="badge ok">SAF Folders: ${(cu?.grantedSafFolders || []).length}</span>
+            <span class="badge ok">SAF Folders: ${escapeHtml(safCount)}</span>
           </div>
         `;
+        topRow.querySelector("#cuStopAllBtn").addEventListener("click", emergencyStop);
+        topRow.querySelector("#cuEnableChk").addEventListener("change", e => postAgent({ allowComputerUse: e.target.checked }));
+        topRow.querySelector("#cuApprovalChk").addEventListener("change", e => postAgent({ requireApprovalForConsequential: e.target.checked }));
         body.appendChild(topRow);
 
         const runner = document.createElement("div");
@@ -690,19 +730,25 @@
           <strong>Run Autonomous Background Task</strong>
           <div style="display:flex;gap:6px;">
             <input id="cuGoalInput" placeholder="e.g. Open Chrome and search Android docs" style="flex:1;" />
-            <button class="primary" onclick="runAutonomousGoal()">Run Goal</button>
+            <button class="primary" id="cuRunGoalBtn">Run Goal</button>
           </div>
           ${cu?.isTaskRunning ? `<div style="font-size:11px;color:var(--green);">Active: ${escapeHtml(cu.activeTaskCurrentAction || "")} · ${escapeHtml(cu.activeTaskReasoning || "")}</div>` : ""}
         `;
+        runner.querySelector("#cuRunGoalBtn").addEventListener("click", runAutonomousGoal);
         body.appendChild(runner);
 
-        if (cu?.lastCapturePreviewUrl) {
+        const capUrl = safeUrl(cu?.lastCapturePreviewUrl, true);
+        if (capUrl) {
           const cap = document.createElement("div");
           cap.className = "provider-row";
-          cap.innerHTML = `
-            <strong>Latest Device Screen Capture (${cu.lastCaptureWidth}x${cu.lastCaptureHeight})</strong>
-            <img class="screen-preview" src="${cu.lastCapturePreviewUrl}" alt="Screen Capture Preview" />
-          `;
+          const title = document.createElement("strong");
+          title.textContent = `Latest Device Screen Capture (${Number(cu.lastCaptureWidth) || 0}x${Number(cu.lastCaptureHeight) || 0})`;
+          const img = document.createElement("img");
+          img.className = "screen-preview";
+          img.src = capUrl;
+          img.alt = "Screen Capture Preview";
+          cap.appendChild(title);
+          cap.appendChild(img);
           body.appendChild(cap);
         }
 
@@ -710,12 +756,12 @@
         if (tasks.length > 0) {
           const tCard = document.createElement("div");
           tCard.className = "provider-row";
-          tCard.innerHTML = `<strong>Recent Autonomous Tasks (${tasks.length})</strong>` +
+          tCard.innerHTML = `<strong>Recent Autonomous Tasks (${escapeHtml(tasks.length)})</strong>` +
             tasks.slice(0, 6).map(t => `
               <div style="font-size:11px;border-top:1px solid var(--border);padding-top:6px;">
-                <span class="badge ${t.status === "COMPLETED" ? "ok" : (t.status === "STOPPED" ? "warn" : "err")}">${t.status}</span>
-                <strong>${escapeHtml(t.goal)}</strong>
-                <div style="color:var(--muted);">Step ${t.currentStep}/${t.maxSteps} · ${escapeHtml(t.lastAction || "")}</div>
+                <span class="badge ${t.status === "COMPLETED" ? "ok" : (t.status === "STOPPED" ? "warn" : "err")}">${escapeHtml(t.status || "")}</span>
+                <strong>${escapeHtml(t.goal || "")}</strong>
+                <div style="color:var(--muted);">Step ${escapeHtml(t.currentStep)}/${escapeHtml(t.maxSteps)} · ${escapeHtml(t.lastAction || "")}</div>
               </div>
             `).join("");
           body.appendChild(tCard);
@@ -724,10 +770,13 @@
         const toggles = document.createElement("div");
         toggles.className = "provider-row";
         toggles.innerHTML = `
-          <label class="check"><input type="checkbox" ${st.agentModeEnabled ? "checked" : ""} onchange="postAgent({agentModeEnabled:this.checked})"> General-Purpose Agent Loop Active</label>
-          <label class="check"><input type="checkbox" ${st.allowPhoneTools ? "checked" : ""} onchange="postAgent({allowPhoneTools:this.checked})"> Enable Mobile Phone Tools (Battery, Clipboard, Open URL)</label>
-          <label class="check"><input type="checkbox" ${st.allowWebTools ? "checked" : ""} onchange="postAgent({allowWebTools:this.checked})"> Enable Live Web Search &amp; GitHub Reader</label>
+          <label class="check"><input type="checkbox" id="agentModeChk" ${st.agentModeEnabled ? "checked" : ""}> General-Purpose Agent Loop Active</label>
+          <label class="check"><input type="checkbox" id="phoneToolsChk" ${st.allowPhoneTools ? "checked" : ""}> Enable Mobile Phone Tools (Battery, Clipboard, Open URL)</label>
+          <label class="check"><input type="checkbox" id="webToolsChk" ${st.allowWebTools ? "checked" : ""}> Enable Live Web Search &amp; GitHub Reader</label>
         `;
+        toggles.querySelector("#agentModeChk").addEventListener("change", e => postAgent({ agentModeEnabled: e.target.checked }));
+        toggles.querySelector("#phoneToolsChk").addEventListener("change", e => postAgent({ allowPhoneTools: e.target.checked }));
+        toggles.querySelector("#webToolsChk").addEventListener("change", e => postAgent({ allowWebTools: e.target.checked }));
         body.appendChild(toggles);
 
         const files = st.workspaceFiles || [];
@@ -740,15 +789,29 @@
           files.forEach(f => {
             const row = document.createElement("div");
             row.className = "provider-row";
-            row.innerHTML = `
-              <div class="provider-head">
-                <strong>${escapeHtml(f.path)} (${f.sizeBytes} B)</strong>
-                <div style="display:flex;gap:6px;">
-                  <a class="link-pill" href="${f.previewUrl}" target="_blank">Open ↗</a>
-                  <button onclick="postAgent({action:'delete_file',path:'${f.path}'})">Del</button>
-                </div>
-              </div>
-            `;
+            const head = document.createElement("div");
+            head.className = "provider-head";
+            const label = document.createElement("strong");
+            label.textContent = `${f.path} (${Number(f.sizeBytes) || 0} B)`;
+            const actions = document.createElement("div");
+            actions.style.cssText = "display:flex;gap:6px;";
+            const previewHref = safeUrl(f.previewUrl, true);
+            if (previewHref) {
+              const link = document.createElement("a");
+              link.className = "link-pill";
+              link.href = previewHref;
+              link.target = "_blank";
+              link.rel = "noopener noreferrer";
+              link.textContent = "Open ↗";
+              actions.appendChild(link);
+            }
+            const delBtn = document.createElement("button");
+            delBtn.textContent = "Del";
+            delBtn.addEventListener("click", () => postAgent({ action: "delete_file", path: f.path }));
+            actions.appendChild(delBtn);
+            head.appendChild(label);
+            head.appendChild(actions);
+            row.appendChild(head);
             body.appendChild(row);
           });
         }
@@ -758,22 +821,33 @@
         instBox.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <strong>System Instructions (CLAUDE.md)</strong>
-            <button class="primary" onclick="postAgent({systemInstructions:document.getElementById('sysInstInput').value})">Save Instructions</button>
+            <button class="primary" id="saveSysInstBtn">Save Instructions</button>
           </div>
           <textarea id="sysInstInput" style="width:100%;height:110px;">${escapeHtml(st.systemInstructions || "")}</textarea>
         `;
+        instBox.querySelector("#saveSysInstBtn").addEventListener("click", () => {
+          postAgent({ systemInstructions: document.getElementById("sysInstInput").value });
+        });
         body.appendChild(instBox);
 
         (st.skills || []).forEach(s => {
           const row = document.createElement("div");
           row.className = "provider-row";
-          row.innerHTML = `
-            <div class="provider-head">
-              <div><strong>${escapeHtml(s.name)}</strong> <span style="font-size:10px;color:var(--peach);">${escapeHtml(s.source)}</span></div>
-              <input type="checkbox" ${s.isEnabled ? "checked" : ""} onchange="postAgent({action:'toggle_skill',skillId:'${s.id}',isEnabled:this.checked})" />
-            </div>
-            <div style="font-size:11px;color:var(--muted);">${escapeHtml(s.description)}</div>
-          `;
+          const head = document.createElement("div");
+          head.className = "provider-head";
+          const titleWrap = document.createElement("div");
+          titleWrap.innerHTML = `<strong>${escapeHtml(s.name)}</strong> <span style="font-size:10px;color:var(--peach);">${escapeHtml(s.source)}</span>`;
+          const toggle = document.createElement("input");
+          toggle.type = "checkbox";
+          toggle.checked = Boolean(s.isEnabled);
+          toggle.addEventListener("change", () => postAgent({ action: "toggle_skill", skillId: s.id, isEnabled: toggle.checked }));
+          head.appendChild(titleWrap);
+          head.appendChild(toggle);
+          const desc = document.createElement("div");
+          desc.style.cssText = "font-size:11px;color:var(--muted);";
+          desc.textContent = s.description || "";
+          row.appendChild(head);
+          row.appendChild(desc);
           body.appendChild(row);
         });
       } else if (currentAgentTab === "mcp") {
@@ -784,24 +858,47 @@
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <input id="newMcpName" placeholder="Name" style="flex:1;min-width:120px;" />
             <input id="newMcpUrl" placeholder="https://.../mcp" style="flex:2;min-width:160px;" />
-            <button class="primary" onclick="postAgent({action:'add_mcp',name:document.getElementById('newMcpName').value,url:document.getElementById('newMcpUrl').value})">Add</button>
+            <button class="primary" id="addMcpBtn">Add</button>
           </div>
         `;
+        addBox.querySelector("#addMcpBtn").addEventListener("click", () => {
+          postAgent({
+            action: "add_mcp",
+            name: document.getElementById("newMcpName").value,
+            url: document.getElementById("newMcpUrl").value
+          });
+        });
         body.appendChild(addBox);
 
         (st.mcpServers || []).forEach(m => {
           const row = document.createElement("div");
           row.className = "provider-row";
-          row.innerHTML = `
-            <div class="provider-head">
-              <div><strong>${escapeHtml(m.name)}</strong> <span class="badge ${m.isEnabled ? "ok" : "warn"}">${escapeHtml(m.lastStatus)}</span></div>
-              <div style="display:flex;gap:6px;align-items:center;">
-                ${!m.isBuiltIn ? `<button onclick="postAgent({action:'test_mcp',mcpId:'${m.id}'}).then(r => { if(r.message) alert(r.message); })">Test</button>` : ""}
-                <input type="checkbox" ${m.isEnabled ? "checked" : ""} onchange="postAgent({action:'toggle_mcp',mcpId:'${m.id}',isEnabled:this.checked})" />
-              </div>
-            </div>
-            <div style="font-size:11px;color:var(--muted);">${escapeHtml(m.url)} · Tools: ${(m.discoveredTools || []).slice(0, 8).join(", ")}</div>
-          `;
+          const head = document.createElement("div");
+          head.className = "provider-head";
+          const titleWrap = document.createElement("div");
+          titleWrap.innerHTML = `<strong>${escapeHtml(m.name)}</strong> <span class="badge ${m.isEnabled ? "ok" : "warn"}">${escapeHtml(m.lastStatus)}</span>`;
+          const controls = document.createElement("div");
+          controls.style.cssText = "display:flex;gap:6px;align-items:center;";
+          if (!m.isBuiltIn) {
+            const testBtn = document.createElement("button");
+            testBtn.textContent = "Test";
+            testBtn.addEventListener("click", () => {
+              postAgent({ action: "test_mcp", mcpId: m.id }).then(r => { if (r && r.message) alert(r.message); });
+            });
+            controls.appendChild(testBtn);
+          }
+          const toggle = document.createElement("input");
+          toggle.type = "checkbox";
+          toggle.checked = Boolean(m.isEnabled);
+          toggle.addEventListener("change", () => postAgent({ action: "toggle_mcp", mcpId: m.id, isEnabled: toggle.checked }));
+          controls.appendChild(toggle);
+          head.appendChild(titleWrap);
+          head.appendChild(controls);
+          const meta = document.createElement("div");
+          meta.style.cssText = "font-size:11px;color:var(--muted);";
+          meta.textContent = `${m.url || ""} · Tools: ${(m.discoveredTools || []).slice(0, 8).join(", ")}`;
+          row.appendChild(head);
+          row.appendChild(meta);
           body.appendChild(row);
         });
       }

@@ -322,8 +322,8 @@ object AccessibilityController {
                 }.toString(2)
             }
 
-            val roots = collectSearchRoots(svc)
             if (text.isNotBlank() || viewId.isNotBlank()) {
+                val roots = collectSearchRoots(svc)
                 val query = viewId.ifBlank { text }
                 val by = if (viewId.isNotBlank()) "view_id" else "any"
                 val node = collectRankedMatchingNodes(roots, query.trim().lowercase(), by).firstOrNull()
@@ -397,7 +397,6 @@ object AccessibilityController {
         val (svc, err) = requireServiceOrErrorJson()
         if (svc == null) return@withContext err!!
 
-        val roots = collectSearchRoots(svc)
         var targetX = x
         var targetY = y
         if (elementId > 0) {
@@ -405,10 +404,11 @@ object AccessibilityController {
                 targetX = cached.bounds.centerX().toFloat()
                 targetY = cached.bounds.centerY().toFloat()
             }
-        } else if ((text.isNotBlank() || viewId.isNotBlank()) && roots.isNotEmpty()) {
+        } else if (text.isNotBlank() || viewId.isNotBlank()) {
+            val roots = collectSearchRoots(svc)
             val query = viewId.ifBlank { text }
             val by = if (viewId.isNotBlank()) "view_id" else "any"
-            val node = collectRankedMatchingNodes(roots, query.trim().lowercase(), by).firstOrNull()
+            val node = if (roots.isNotEmpty()) collectRankedMatchingNodes(roots, query.trim().lowercase(), by).firstOrNull() else null
             if (node != null) {
                 val clickable = findClickableAncestor(node) ?: node
                 val bounds = Rect().apply { node.getBoundsInScreen(this) }
@@ -439,7 +439,7 @@ object AccessibilityController {
         viewId: String = "",
         clearFirst: Boolean = true,
         submit: Boolean = false,
-        humanLike: Boolean = true,
+        humanLike: Boolean = false,
         elementId: Int = -1
     ): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
@@ -458,9 +458,9 @@ object AccessibilityController {
             put("error", "No editable input field found on screen. Tap the input field first or provide element_id/target_hint.")
         }.toString(2)
 
-        targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        delay(80)
+        if (!targetNode.isFocused) {
+            targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        }
 
         val prefix = if (clearFirst) "" else readNonHintText(targetNode)
         val plan = HumanGestureMath.buildTypingPlan(prefix, text, humanLike = humanLike)
@@ -473,29 +473,33 @@ object AccessibilityController {
             if (!setOk) break
             if (step.delayMs > 0L) delay(step.delayMs)
         }
+        if (!setOk) {
+            // Retry once after explicitly clicking to activate focus on stubborn WebView/custom inputs
+            targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, prefix + text)
+            }
+            setOk = targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        }
 
         var submitOk = false
         var sendMethod = "none"
         var sendButtonFound = false
         var fieldCleared = false
-        if (setOk) {
-            delay(160)
-            val check = JSONObject(ImeKeyboardController.checkAndMaybeSend(autoTap = submit))
+        if (setOk && submit) {
+            delay(35)
+            val check = JSONObject(ImeKeyboardController.checkAndMaybeSend(autoTap = true))
             sendButtonFound = check.optBoolean("send_button_found", false)
-            if (submit) {
-                submitOk = check.optBoolean("sent", false)
-                sendMethod = check.optString("send_method", "none")
-                fieldCleared = check.optBoolean("verified_field_cleared", false)
-            }
+            submitOk = check.optBoolean("sent", false)
+            sendMethod = check.optString("send_method", "none")
+            fieldCleared = check.optBoolean("verified_field_cleared", false)
         }
 
-        val imeWin = ImeKeyboardController.findImeWindow(svc)
         JSONObject().apply {
             put("ok", setOk)
             put("typed_length", text.length)
             put("typing_steps", plan.size)
             put("human_like", humanLike)
-            put("ime_visible", imeWin != null)
             put("send_button_found", sendButtonFound)
             put("submitted", submitOk)
             if (submit) {
@@ -511,13 +515,12 @@ object AccessibilityController {
         y: Float = -1f,
         text: String = "",
         viewId: String = "",
-        intervalMs: Long = 105L,
+        intervalMs: Long = 40L,
         elementId: Int = -1
     ): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
         if (svc == null) return@withContext err!!
 
-        val roots = collectSearchRoots(svc)
         var targetX = x
         var targetY = y
         if (elementId > 0) {
@@ -525,10 +528,11 @@ object AccessibilityController {
                 targetX = cached.bounds.centerX().toFloat()
                 targetY = cached.bounds.centerY().toFloat()
             }
-        } else if ((text.isNotBlank() || viewId.isNotBlank()) && roots.isNotEmpty()) {
+        } else if (text.isNotBlank() || viewId.isNotBlank()) {
+            val roots = collectSearchRoots(svc)
             val query = viewId.ifBlank { text }
             val by = if (viewId.isNotBlank()) "view_id" else "any"
-            val node = collectRankedMatchingNodes(roots, query.trim().lowercase(), by).firstOrNull()
+            val node = if (roots.isNotEmpty()) collectRankedMatchingNodes(roots, query.trim().lowercase(), by).firstOrNull() else null
             if (node != null) {
                 val bounds = Rect().apply { node.getBoundsInScreen(this) }
                 if (!bounds.isEmpty) {
@@ -555,8 +559,8 @@ object AccessibilityController {
         startY: Float,
         endX: Float,
         endY: Float,
-        holdMs: Long = 320L,
-        moveMs: Long = 520L
+        holdMs: Long = 150L,
+        moveMs: Long = 180L
     ): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
         if (svc == null) return@withContext err!!
@@ -577,7 +581,7 @@ object AccessibilityController {
         centerX: Float = -1f,
         centerY: Float = -1f,
         distancePx: Float = 220f,
-        durationMs: Long = 420L
+        durationMs: Long = 140L
     ): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
         if (svc == null) return@withContext err!!
@@ -661,10 +665,10 @@ object AccessibilityController {
         val w = realW.toFloat()
         val h = realH.toFloat()
         val ok = when (norm) {
-            "up" -> svc.dispatchSwipeGesture(w * 0.5f, h * 0.30f, w * 0.5f, h * 0.78f, 340L)
-            "left" -> svc.dispatchSwipeGesture(w * 0.25f, h * 0.5f, w * 0.80f, h * 0.5f, 320L)
-            "right" -> svc.dispatchSwipeGesture(w * 0.80f, h * 0.5f, w * 0.25f, h * 0.5f, 320L)
-            else -> svc.dispatchSwipeGesture(w * 0.5f, h * 0.78f, w * 0.5f, h * 0.30f, 340L)
+            "up" -> svc.dispatchSwipeGesture(w * 0.5f, h * 0.30f, w * 0.5f, h * 0.78f, 110L, curved = false)
+            "left" -> svc.dispatchSwipeGesture(w * 0.25f, h * 0.5f, w * 0.80f, h * 0.5f, 100L, curved = false)
+            "right" -> svc.dispatchSwipeGesture(w * 0.80f, h * 0.5f, w * 0.25f, h * 0.5f, 100L, curved = false)
+            else -> svc.dispatchSwipeGesture(w * 0.5f, h * 0.78f, w * 0.5f, h * 0.30f, 110L, curved = false)
         }
         JSONObject().apply {
             put("ok", ok)
@@ -678,8 +682,8 @@ object AccessibilityController {
         startY: Float,
         endX: Float,
         endY: Float,
-        durationMs: Long = 360L,
-        curved: Boolean = true
+        durationMs: Long = 110L,
+        curved: Boolean = false
     ): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
         if (svc == null) return@withContext err!!
