@@ -374,21 +374,24 @@ class AgentToolExecutor(
                 x = if (args.has("x")) args.optDouble("x", -1.0).toFloat() else -1f,
                 y = if (args.has("y")) args.optDouble("y", -1.0).toFloat() else -1f,
                 text = args.optString("text", ""),
-                viewId = args.optString("view_id", "")
+                viewId = args.optString("view_id", ""),
+                elementId = args.optInt("element_id", -1)
             )
             "ui.double_tap" -> AccessibilityController.doubleTap(
                 x = if (args.has("x")) args.optDouble("x", -1.0).toFloat() else -1f,
                 y = if (args.has("y")) args.optDouble("y", -1.0).toFloat() else -1f,
                 text = args.optString("text", ""),
                 viewId = args.optString("view_id", ""),
-                intervalMs = args.optLong("interval_ms", 105L)
+                intervalMs = args.optLong("interval_ms", 105L),
+                elementId = args.optInt("element_id", -1)
             )
             "ui.long_press" -> AccessibilityController.longPress(
                 x = if (args.has("x")) args.optDouble("x", -1.0).toFloat() else -1f,
                 y = if (args.has("y")) args.optDouble("y", -1.0).toFloat() else -1f,
                 text = args.optString("text", ""),
                 viewId = args.optString("view_id", ""),
-                durationMs = args.optLong("duration_ms", 650L)
+                durationMs = args.optLong("duration_ms", 650L),
+                elementId = args.optInt("element_id", -1)
             )
             "ui.type_text" -> AccessibilityController.typeText(
                 text = args.optString("text", ""),
@@ -396,7 +399,8 @@ class AgentToolExecutor(
                 viewId = args.optString("view_id", ""),
                 clearFirst = args.optBoolean("clear_first", true),
                 submit = args.optBoolean("submit", false),
-                humanLike = args.optBoolean("human_like", true)
+                humanLike = args.optBoolean("human_like", true),
+                elementId = args.optInt("element_id", -1)
             )
             "ui.get_keyboard" -> ImeKeyboardController.getKeyboardState()
             "ui.type_gboard" -> ImeKeyboardController.typeViaGboard(
@@ -489,18 +493,24 @@ class AgentToolExecutor(
 
     private suspend fun execDeviceGetScreen(): String {
         val accJson = runCatching { JSONObject(AccessibilityController.getHierarchy()) }.getOrDefault(JSONObject())
+        val elementCount = accJson.optInt("element_count", 0)
         val screenState = ScreenCaptureManager.state.value
-        val captureJson = if (screenState.isCaptureActive) {
+        val canUseA11yFallback = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R &&
+            com.example.computeruse.ArchCodeAccessibilityService.instance != null
+        val shouldCaptureScreenshot = screenState.isCaptureActive || (canUseA11yFallback && elementCount < 4)
+        val captureJson = if (shouldCaptureScreenshot) {
             runCatching { JSONObject(ScreenCaptureManager.captureScreen(appContext, port)) }.getOrNull()
         } else null
+        val captureOk = captureJson?.optBoolean("ok", false) == true
 
         val out = JSONObject().apply {
-            put("ok", accJson.optBoolean("ok", false) || captureJson?.optBoolean("ok", false) == true)
+            put("ok", accJson.optBoolean("ok", false) || captureOk)
             put("accessibility_available", accJson.optBoolean("ok", false))
-            put("screen_capture_available", screenState.isCaptureActive)
+            put("screen_capture_available", screenState.isCaptureActive || captureOk)
+            if (accJson.has("compact_tree")) put("compact_tree", accJson.optString("compact_tree"))
             put("ui_hierarchy", accJson)
             if (captureJson != null) put("screen_capture", captureJson)
-            if (!accJson.optBoolean("ok", false) && !screenState.isCaptureActive) {
+            if (!accJson.optBoolean("ok", false) && !captureOk) {
                 put("requires_permission", "ACCESSIBILITY_OR_MEDIA_PROJECTION")
                 put("error", "Neither Accessibility UI Control nor Screen Capture is granted yet. Ask the user to enable them in Control Hub.")
             }

@@ -127,15 +127,15 @@ object ComputerUseToolRegistry {
             canonicalName = "device.get_screen",
             wireName = "device_get_screen",
             category = "Device",
-            description = "Captures the current screen state (UI hierarchy + screenshot if MediaProjection is authorized) to observe what is currently displayed.",
+            description = "Captures a compact numbered [1]..[N] UI tree and falls back to a native Android 11+ screenshot (or MediaProjection) when visual inspection is needed.",
             permissionReq = ToolPermissionReq.ACCESSIBILITY
         ),
         RegisteredToolSpec(
             canonicalName = "device.capture_screen",
             wireName = "device_capture_screen",
             category = "Device",
-            description = "Captures a fresh PNG screenshot via authorized MediaProjection and computes screen diff percentage.",
-            permissionReq = ToolPermissionReq.MEDIA_PROJECTION
+            description = "Captures a fresh PNG screenshot via MediaProjection or zero-popup Android 11+ Accessibility takeScreenshot() and computes diff percentage.",
+            permissionReq = ToolPermissionReq.ACCESSIBILITY
         ),
         RegisteredToolSpec(
             canonicalName = "device.press_back",
@@ -168,7 +168,7 @@ object ComputerUseToolRegistry {
             canonicalName = "ui.get_hierarchy",
             wireName = "ui_get_hierarchy",
             category = "UI Control",
-            description = "Inspects the live foreground Android Accessibility UI tree with element text, content_desc, view_id, bounds, and center coordinates.",
+            description = "Reads the foreground screen as a low-token compact numbered map ([1] btn \"Send\" [C] @980,2180) so you can tap/type by element_id.",
             params = listOf(
                 ToolParamSpec("max_depth", "integer", "Max tree traversal depth (default 10)"),
                 ToolParamSpec("include_invisible", "boolean", "Include non-visible nodes (default false)")
@@ -190,12 +190,13 @@ object ComputerUseToolRegistry {
             canonicalName = "ui.tap",
             wireName = "ui_tap",
             category = "UI Control",
-            description = "Taps an on-screen UI element by text, view_id, or exact screen (x, y) pixel coordinates.",
+            description = "Taps an on-screen element by numbered element_id (preferred, from ui.get_hierarchy), text, view_id, or real screen (x, y) coordinates.",
             params = listOf(
+                ToolParamSpec("element_id", "integer", "Numeric [N] ID from ui.get_hierarchy compact_tree"),
                 ToolParamSpec("text", "string", "Button/label text to tap"),
                 ToolParamSpec("view_id", "string", "Android resource view_id to tap"),
-                ToolParamSpec("x", "number", "Screen X coordinate in px"),
-                ToolParamSpec("y", "number", "Screen Y coordinate in px")
+                ToolParamSpec("x", "number", "Real screen X coordinate in px"),
+                ToolParamSpec("y", "number", "Real screen Y coordinate in px")
             ),
             riskLevel = ToolRiskLevel.UI_ACTION,
             permissionReq = ToolPermissionReq.ACCESSIBILITY
@@ -204,8 +205,9 @@ object ComputerUseToolRegistry {
             canonicalName = "ui.long_press",
             wireName = "ui_long_press",
             category = "UI Control",
-            description = "Long-presses a UI element by text, view_id, or (x, y) coordinates.",
+            description = "Long-presses a UI element by element_id, text, view_id, or (x, y) coordinates.",
             params = listOf(
+                ToolParamSpec("element_id", "integer", "Numeric [N] ID from ui.get_hierarchy compact_tree"),
                 ToolParamSpec("text", "string", "Element text"),
                 ToolParamSpec("view_id", "string", "Element view_id"),
                 ToolParamSpec("x", "number", "Screen X coordinate in px"),
@@ -222,6 +224,7 @@ object ComputerUseToolRegistry {
             description = "Types text into a focused or matching editable text field on screen with optional human-paced chunking.",
             params = listOf(
                 ToolParamSpec("text", "string", "Text to type", required = true),
+                ToolParamSpec("element_id", "integer", "Optional numeric [N] ID of the input field"),
                 ToolParamSpec("target_hint", "string", "Optional hint/label of the input field"),
                 ToolParamSpec("view_id", "string", "Optional view_id of the input field"),
                 ToolParamSpec("clear_first", "boolean", "Replace existing text (default true)"),
@@ -262,8 +265,9 @@ object ComputerUseToolRegistry {
             canonicalName = "ui.double_tap",
             wireName = "ui_double_tap",
             category = "UI Control",
-            description = "Double-taps a UI element by text, view_id, or (x, y) coordinates (like zooming or liking posts).",
+            description = "Double-taps a UI element by element_id, text, view_id, or (x, y) coordinates (like zooming or liking posts).",
             params = listOf(
+                ToolParamSpec("element_id", "integer", "Numeric [N] ID from ui.get_hierarchy compact_tree"),
                 ToolParamSpec("text", "string", "Element text"),
                 ToolParamSpec("view_id", "string", "Element view_id"),
                 ToolParamSpec("x", "number", "Screen X coordinate in px"),

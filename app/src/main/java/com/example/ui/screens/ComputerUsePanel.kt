@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -49,10 +50,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.computeruse.AccessibilityController
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.computeruse.SafetyDashboardState
@@ -383,12 +386,31 @@ fun ComputerUsePanel(
                 subtitle = if (safetyDashboard.screenCaptureActive) {
                     "Live (${screenCaptureState.lastCaptureWidth}x${screenCaptureState.lastCaptureHeight}, diff ${"%.1f".format(screenCaptureState.lastDiffPercent)}%)"
                 } else {
-                    "Optional: lets agent visually inspect frames & screen changes"
+                    "Optional: Android 11+ Accessibility auto-captures screenshots with no popup"
                 },
                 isGranted = safetyDashboard.screenCaptureActive,
                 actionLabel = if (safetyDashboard.screenCaptureActive) "Stop" else "Grant",
                 actionTag = "grant_screen_capture_button",
                 onAction = if (safetyDashboard.screenCaptureActive) onStopScreenCapture else onRequestScreenCapture
+            )
+
+            // Battery Optimization & XOS 12 Survival Row
+            val panelContext = LocalContext.current
+            val ignoringBattery = remember(safetyDashboard.accessibilityBound, safetyDashboard.screenCaptureActive) {
+                AccessibilityController.isIgnoringBatteryOptimizations(panelContext)
+            }
+            PermissionRow(
+                icon = Icons.Default.BatteryChargingFull,
+                title = "Keep Alive (Battery / XOS)",
+                subtitle = if (ignoringBattery) {
+                    "Unrestricted battery set. On Infinix/XOS, also enable Auto-start in Phone Master & lock app in Recents."
+                } else {
+                    "Prevents XOS/Android from killing Accessibility mid-task. Tap to allow Unrestricted battery."
+                },
+                isGranted = ignoringBattery,
+                actionLabel = if (ignoringBattery) "Settings" else "Fix",
+                actionTag = "battery_optimization_button",
+                onAction = { AccessibilityController.openBatteryOptimizationSettings(panelContext) }
             )
 
             // Live Screen Preview Thumbnail

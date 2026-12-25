@@ -5,6 +5,7 @@ import com.example.agent.AgentRepository
 import com.example.agent.AgentSkill
 import com.example.agent.AgentSkillsCatalog
 import com.example.agent.AgentToolExecutor
+import com.example.computeruse.AccessibilityController
 import com.example.computeruse.ComputerUseEngine
 import com.example.computeruse.ComputerUseToolRegistry
 import com.example.computeruse.HumanGestureMath
@@ -348,5 +349,66 @@ class ExampleUnitTest {
         assertTrue(history.zipWithNext().all { (a, b) -> a.role != b.role })
         assertTrue(lastPrompt.contains("Observed result for device.get_info"))
         assertFalse(lastPrompt.contains("<tool_result"))
+    }
+
+    @Test
+    fun tapReliabilityClampingAndMatchRankingWork() {
+        val clampedHigh = HumanGestureMath.clampPointToScreen(2500f, 3000f, 1080, 2400)
+        assertEquals(1078f, clampedHigh.x, 0.01f)
+        assertEquals(2398f, clampedHigh.y, 0.01f)
+
+        val clampedLow = HumanGestureMath.clampPointToScreen(-10f, 0f, 1080, 2400)
+        assertEquals(1f, clampedLow.x, 0.01f)
+        assertEquals(1f, clampedLow.y, 0.01f)
+
+        val exactButton = AccessibilityController.scoreNodeMatch(
+            text = "Send",
+            contentDesc = "",
+            viewId = "com.example:id/send_btn",
+            className = "android.widget.Button",
+            isClickableOrHasClickableParent = true,
+            hasNonEmptyBounds = true,
+            needleLower = "send",
+            matchBy = "any"
+        )
+        val headerSubstring = AccessibilityController.scoreNodeMatch(
+            text = "Send a message to start chatting",
+            contentDesc = "",
+            viewId = "",
+            className = "android.widget.TextView",
+            isClickableOrHasClickableParent = false,
+            hasNonEmptyBounds = true,
+            needleLower = "send",
+            matchBy = "any"
+        )
+        assertTrue("Exact clickable button ($exactButton) should outrank header text ($headerSubstring)", exactButton > headerSubstring)
+
+        val btnLine = AccessibilityController.formatCompactElementLine(
+            id = 4,
+            className = "ImageButton",
+            text = "",
+            contentDesc = "Send",
+            viewId = "send_btn",
+            clickable = true,
+            editable = false,
+            scrollable = false,
+            centerX = 980,
+            centerY = 2180
+        )
+        assertEquals("[4] btn \"Send\" [C] @980,2180", btnLine)
+
+        val inputLine = AccessibilityController.formatCompactElementLine(
+            id = 2,
+            className = "EditText",
+            text = "",
+            contentDesc = "",
+            viewId = "message_input",
+            clickable = true,
+            editable = true,
+            scrollable = false,
+            centerX = 460,
+            centerY = 2180
+        )
+        assertEquals("[2] input \"message_input\" [EC] @460,2180", inputLine)
     }
 }

@@ -594,11 +594,14 @@ object ImeKeyboardController {
         } ?: targetNode
 
         val expectedText = text.replace("\n", "")
-        var actualText = freshTarget.text?.toString().orEmpty()
+        var actualText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && freshTarget.isShowingHintText) {
+            ""
+        } else {
+            freshTarget.text?.toString().orEmpty()
+        }
         var verifiedExact = !clearFirst || actualText == text || actualText.replace("\n", "") == expectedText
 
         if (usedFallbackForRest || (!verifiedExact && clearFirst && text.isNotEmpty() && !freshTarget.isPassword)) {
-            val plan = HumanGestureMath.buildTypingPlan(if (clearFirst) "" else actualText, if (clearFirst) text else "", humanLike = humanLike && usedFallbackForRest)
             val fallbackText = if (clearFirst) text else actualText + text.drop(tappedKeys)
             val fallbackPlan = HumanGestureMath.buildTypingPlan("", fallbackText, humanLike = humanLike && imeWin != null && tappedKeys == 0)
             var okFallback = false
@@ -618,7 +621,11 @@ object ImeKeyboardController {
                 }
             }
             delay(100)
-            actualText = freshTarget.text?.toString().orEmpty()
+            actualText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && freshTarget.isShowingHintText) {
+                ""
+            } else {
+                freshTarget.text?.toString().orEmpty()
+            }
             verifiedExact = actualText == text || actualText.replace("\n", "") == expectedText
         }
 

@@ -75,48 +75,59 @@ object ScreenCaptureManager {
 
     suspend fun captureScreen(context: Context, port: Int = 8082): String = withContext(Dispatchers.IO) {
         val reader = activeReader
-        if (reader == null || activeProjection == null) {
-            return@withContext JSONObject().apply {
-                put("ok", false)
-                put(
-                    "error",
-                    "Screen Capture is not active. Ask the user to tap 'Grant Screen Capture' in the Control Hub to authorize MediaProjection."
-                )
-                put("requires_permission", "MEDIA_PROJECTION")
-            }.toString(2)
-        }
+        var captureSource = "media_projection"
+        val bitmap: Bitmap = if (reader != null && activeProjection != null) {
+            var image: Image? = null
+            for (attempt in 0 until 8) {
+                image = runCatching { reader.acquireLatestImage() }.getOrNull()
+                if (image != null) break
+                delay(100)
+            }
 
-        var image: Image? = null
-        for (attempt in 0 until 8) {
-            image = runCatching { reader.acquireLatestImage() }.getOrNull()
-            if (image != null) break
-            delay(100)
-        }
-
-        if (image == null) {
-            val existingPath = _state.value.lastCapturePath
-            if (existingPath.isNotBlank() && File(existingPath).exists()) {
+            if (image == null) {
+                val existingPath = _state.value.lastCapturePath
+                if (existingPath.isNotBlank() && File(existingPath).exists()) {
+                    return@withContext JSONObject().apply {
+                        put("ok", true)
+                        put("source", "media_projection_cached")
+                        put("reused_latest_frame", true)
+                        put("path", ".captures/${File(existingPath).name}")
+                        put("preview_url", _state.value.lastCapturePreviewUrl)
+                        put("width", _state.value.lastCaptureWidth)
+                        put("height", _state.value.lastCaptureHeight)
+                        put("diff_percent", 0.0)
+                        put("timestamp_ms", _state.value.lastCaptureAtMs)
+                    }.toString(2)
+                }
                 return@withContext JSONObject().apply {
-                    put("ok", true)
-                    put("reused_latest_frame", true)
-                    put("path", ".captures/${File(existingPath).name}")
-                    put("preview_url", _state.value.lastCapturePreviewUrl)
-                    put("width", _state.value.lastCaptureWidth)
-                    put("height", _state.value.lastCaptureHeight)
-                    put("diff_percent", 0.0)
-                    put("timestamp_ms", _state.value.lastCaptureAtMs)
+                    put("ok", false)
+                    put("error", "No screen frame available yet from MediaProjection buffer. Try again in a moment.")
                 }.toString(2)
             }
-            return@withContext JSONObject().apply {
-                put("ok", false)
-                put("error", "No screen frame available yet from MediaProjection buffer. Try again in a moment.")
-            }.toString(2)
-        }
 
-        val bitmap = try {
-            imageToBitmap(image)
-        } finally {
-            image.close()
+            try {
+                imageToBitmap(image)
+            } finally {
+                image.close()
+            }
+        } else {
+            val svc = ArchCodeAccessibilityService.instance
+            val a11yBmp = svc?.captureScreenshotBitmap(maxDimension = 1080)
+            if (a11yBmp != null) {
+                captureSource = "accessibility_take_screenshot"
+                a11yBmp
+            } else {
+                val hint = if (svc == null) {
+                    "Enable Accessibility Service 'ArchCode Computer Use' (works on Android 11+ with no popup) or tap 'Grant Screen Capture' in Control Hub."
+                } else {
+                    "Accessibility screenshot unavailable (check Android 11+ and unlocked screen). Tap 'Grant Screen Capture' in Control Hub to use MediaProjection."
+                }
+                return@withContext JSONObject().apply {
+                    put("ok", false)
+                    put("error", hint)
+                    put("requires_permission", "ACCESSIBILITY_OR_MEDIA_PROJECTION")
+                }.toString(2)
+            }
         }
 
         val sig = computeFrameSignature(bitmap)
@@ -148,12 +159,35 @@ object ScreenCaptureManager {
         }
         AgentRepository.bumpWorkspaceVersion()
 
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
+        val realW: Int
+        val realH: Int
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && wm != null) {
+            val b = wm.currentWindowMetrics.bounds
+            realW = b.width().coerceAtLeast(bitmap.width)
+            realH = b.height().coerceAtLeast(bitmap.height)
+        } else {
+            val dm = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm?.defaultDisplay?.getRealMetrics(dm)
+            realW = dm.widthPixels.coerceAtLeast(bitmap.width)
+            realH = dm.heightPixels.coerceAtLeast(bitmap.height)
+        }
+        val scaleX = if (bitmap.width > 0) realW.toDouble() / bitmap.width.toDouble() else 1.0
+        val scaleY = if (bitmap.height > 0) realH.toDouble() / bitmap.height.toDouble() else 1.0
+
         JSONObject().apply {
             put("ok", true)
+            put("source", captureSource)
             put("path", ".captures/$fileName")
             put("preview_url", previewUrl)
             put("width", bitmap.width)
             put("height", bitmap.height)
+            put("real_screen_width", realW)
+            put("real_screen_height", realH)
+            put("scale_to_screen_x", "%.3f".format(scaleX).toDouble())
+            put("scale_to_screen_y", "%.3f".format(scaleY).toDouble())
+            put("tap_coord_note", "ui.tap expects real_screen pixels (multiply screenshot coordinates by scale_to_screen_x/y), or prefer ui.tap with text/view_id from ui.get_hierarchy.")
             put("diff_percent", "%.2f".format(diffPct).toDouble())
             put("screen_changed", diffPct >= 1.5)
             put("timestamp_ms", now)

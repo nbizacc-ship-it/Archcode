@@ -2,17 +2,30 @@ package com.example.computeruse
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.ColorSpace
 import android.graphics.Path
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.util.DisplayMetrics
+import android.view.Display
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.math.hypot
 import kotlin.random.Random
@@ -24,7 +37,13 @@ data class AccessibilityRuntimeState(
     val activeClassName: String = "",
     val isImeVisible: Boolean = false,
     val imePackage: String = "",
-    val lastEventAtMs: Long = 0L
+    val lastEventAtMs: Long = 0L,
+    val lastGestureError: String = ""
+)
+
+data class GestureDispatchResult(
+    val ok: Boolean,
+    val reason: String = "completed"
 )
 
 data class Point2F(val x: Float, val y: Float)
@@ -32,6 +51,24 @@ data class Point2F(val x: Float, val y: Float)
 data class TypingChunk(val cumulativeText: String, val delayMs: Long)
 
 object HumanGestureMath {
+
+    /**
+     * Clamps gesture coordinates strictly inside display bounds so Android's
+     * GestureDescription dispatcher does not reject or cancel edge taps.
+     */
+    fun clampPointToScreen(
+        x: Float,
+        y: Float,
+        screenWidthPx: Int,
+        screenHeightPx: Int
+    ): Point2F {
+        val maxX = (screenWidthPx - 2).coerceAtLeast(2).toFloat()
+        val maxY = (screenHeightPx - 2).coerceAtLeast(2).toFloat()
+        return Point2F(
+            x = x.coerceIn(1f, maxX),
+            y = y.coerceIn(1f, maxY)
+        )
+    }
 
     /**
      * Generates a slightly curved quadratic Bezier control point perpendicular to the line
@@ -116,6 +153,12 @@ object HumanGestureMath {
 
 class ArchCodeAccessibilityService : AccessibilityService() {
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    var lastGestureFailureReason: String = ""
+        private set
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -124,7 +167,8 @@ class ArchCodeAccessibilityService : AccessibilityService() {
                 isServiceBound = true,
                 isEnabledInSettings = true,
                 activePackage = rootInActiveWindow?.packageName?.toString().orEmpty(),
-                lastEventAtMs = System.currentTimeMillis()
+                lastEventAtMs = System.currentTimeMillis(),
+                lastGestureError = ""
             )
         }
     }
@@ -164,22 +208,65 @@ class ArchCodeAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    suspend fun dispatchTapGesture(x: Float, y: Float, durationMs: Long = 65L): Boolean {
-        val jitterX = if (durationMs < 200L) (Random.nextFloat() * 2f - 1f) else 0f
-        val jitterY = if (durationMs < 200L) (Random.nextFloat() * 2f - 1f) else 0f
-        val path = Path().apply {
-            moveTo((x + jitterX).coerceAtLeast(1f), (y + jitterY).coerceAtLeast(1f))
+    fun getRealDisplaySize(): Pair<Int, Int> {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+            val bounds = wm.currentWindowMetrics.bounds
+            if (bounds.width() > 0 && bounds.height() > 0) {
+                return bounds.width() to bounds.height()
+            }
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(30L, 1500L))
+        val dm = DisplayMetrics()
+        if (wm != null) {
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            if (dm.widthPixels > 0 && dm.heightPixels > 0) {
+                return dm.widthPixels to dm.heightPixels
+            }
+        }
+        val resDm = resources.displayMetrics
+        return resDm.widthPixels.coerceAtLeast(360) to resDm.heightPixels.coerceAtLeast(640)
+    }
+
+    private fun checkGestureEnvironmentError(): String? {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm != null && !pm.isInteractive) {
+            return "Screen is turned off. Wake the screen before sending clicks or taps."
+        }
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (km != null && km.isKeyguardLocked) {
+            return "Screen is locked. Unlock the phone first because Android blocks accessibility gestures on the lock screen."
+        }
+        return null
+    }
+
+    suspend fun dispatchTapGesture(x: Float, y: Float, durationMs: Long = 90L): Boolean =
+        dispatchTapGestureDetailed(x, y, durationMs).ok
+
+    suspend fun dispatchTapGestureDetailed(
+        x: Float,
+        y: Float,
+        durationMs: Long = 90L
+    ): GestureDispatchResult {
+        val (w, h) = getRealDisplaySize()
+        val jitterX = if (durationMs < 200L) (Random.nextFloat() * 1.6f - 0.8f) else 0f
+        val jitterY = if (durationMs < 200L) (Random.nextFloat() * 1.6f - 0.8f) else 0f
+        val pt = HumanGestureMath.clampPointToScreen(x + jitterX, y + jitterY, w, h)
+        // Tiny sub-pixel micro-line avoids zero-length paths being dropped on some OEM ROMs/WebViews.
+        val path = Path().apply {
+            moveTo(pt.x, pt.y)
+            lineTo((pt.x + 0.25f).coerceAtMost((w - 1).toFloat()), (pt.y + 0.25f).coerceAtMost((h - 1).toFloat()))
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(40L, 1500L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        return awaitGesture(gesture)
+        return awaitGestureDetailed(gesture)
     }
 
     suspend fun dispatchDoubleTapGesture(x: Float, y: Float, intervalMs: Long = 105L): Boolean {
-        val firstOk = dispatchTapGesture(x, y, 55L)
+        val firstOk = dispatchTapGesture(x, y, 75L)
         if (!firstOk) return false
         delay(intervalMs.coerceIn(60L, 260L))
-        return dispatchTapGesture(x, y, 55L)
+        return dispatchTapGesture(x, y, 75L)
     }
 
     suspend fun dispatchSwipeGesture(
@@ -190,24 +277,24 @@ class ArchCodeAccessibilityService : AccessibilityService() {
         durationMs: Long = 360L,
         curved: Boolean = true
     ): Boolean {
-        val sx = startX.coerceAtLeast(1f)
-        val sy = startY.coerceAtLeast(1f)
-        val ex = endX.coerceAtLeast(1f)
-        val ey = endY.coerceAtLeast(1f)
+        val (w, h) = getRealDisplaySize()
+        val sPt = HumanGestureMath.clampPointToScreen(startX, startY, w, h)
+        val ePt = HumanGestureMath.clampPointToScreen(endX, endY, w, h)
         val path = Path().apply {
-            moveTo(sx, sy)
+            moveTo(sPt.x, sPt.y)
             if (curved) {
                 val side = if (Random.nextBoolean()) 1f else -1f
                 val offset = side * (Random.nextFloat() * 14f + 8f)
-                val ctrl = HumanGestureMath.computeCurveControlPoint(sx, sy, ex, ey, offset)
-                quadTo(ctrl.x, ctrl.y, ex, ey)
+                val ctrl = HumanGestureMath.computeCurveControlPoint(sPt.x, sPt.y, ePt.x, ePt.y, offset)
+                val cPt = HumanGestureMath.clampPointToScreen(ctrl.x, ctrl.y, w, h)
+                quadTo(cPt.x, cPt.y, ePt.x, ePt.y)
             } else {
-                lineTo(ex, ey)
+                lineTo(ePt.x, ePt.y)
             }
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(90L, 2500L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        return awaitGesture(gesture)
+        return awaitGestureDetailed(gesture).ok
     }
 
     suspend fun dispatchDragGesture(
@@ -218,29 +305,32 @@ class ArchCodeAccessibilityService : AccessibilityService() {
         holdMs: Long = 320L,
         moveMs: Long = 520L
     ): Boolean {
-        val sx = startX.coerceAtLeast(1f)
-        val sy = startY.coerceAtLeast(1f)
-        val ex = endX.coerceAtLeast(1f)
-        val ey = endY.coerceAtLeast(1f)
+        val (w, h) = getRealDisplaySize()
+        val sPt = HumanGestureMath.clampPointToScreen(startX, startY, w, h)
+        val ePt = HumanGestureMath.clampPointToScreen(endX, endY, w, h)
         val safeHold = holdMs.coerceIn(120L, 1200L)
         val safeMove = moveMs.coerceIn(150L, 2000L)
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val holdPath = Path().apply { moveTo(sx, sy) }
+            val holdPath = Path().apply {
+                moveTo(sPt.x, sPt.y)
+                lineTo((sPt.x + 0.25f).coerceAtMost((w - 1).toFloat()), sPt.y)
+            }
             val holdStroke = GestureDescription.StrokeDescription(holdPath, 0L, safeHold, true)
             val holdGesture = GestureDescription.Builder().addStroke(holdStroke).build()
-            if (!awaitGesture(holdGesture)) return false
+            if (!awaitGestureDetailed(holdGesture).ok) return false
 
             val movePath = Path().apply {
-                moveTo(sx, sy)
-                val ctrl = HumanGestureMath.computeCurveControlPoint(sx, sy, ex, ey, 14f)
-                quadTo(ctrl.x, ctrl.y, ex, ey)
+                moveTo(sPt.x, sPt.y)
+                val ctrl = HumanGestureMath.computeCurveControlPoint(sPt.x, sPt.y, ePt.x, ePt.y, 14f)
+                val cPt = HumanGestureMath.clampPointToScreen(ctrl.x, ctrl.y, w, h)
+                quadTo(cPt.x, cPt.y, ePt.x, ePt.y)
             }
             val moveStroke = holdStroke.continueStroke(movePath, 0L, safeMove, false)
             val moveGesture = GestureDescription.Builder().addStroke(moveStroke).build()
-            awaitGesture(moveGesture)
+            awaitGestureDetailed(moveGesture).ok
         } else {
-            dispatchSwipeGesture(sx, sy, ex, ey, safeHold + safeMove, curved = true)
+            dispatchSwipeGesture(sPt.x, sPt.y, ePt.x, ePt.y, safeHold + safeMove, curved = true)
         }
     }
 
@@ -251,44 +341,97 @@ class ArchCodeAccessibilityService : AccessibilityService() {
         distancePx: Float = 220f,
         durationMs: Long = 420L
     ): Boolean {
+        val (w, h) = getRealDisplaySize()
         val startRadius = if (zoomIn) 65f else distancePx.coerceIn(120f, 480f)
         val endRadius = if (zoomIn) distancePx.coerceIn(120f, 480f) else 65f
         val (f1, f2) = HumanGestureMath.computePinchEndpoints(centerX, centerY, startRadius, endRadius)
+        val f1s = HumanGestureMath.clampPointToScreen(f1.first.x, f1.first.y, w, h)
+        val f1e = HumanGestureMath.clampPointToScreen(f1.second.x, f1.second.y, w, h)
+        val f2s = HumanGestureMath.clampPointToScreen(f2.first.x, f2.first.y, w, h)
+        val f2e = HumanGestureMath.clampPointToScreen(f2.second.x, f2.second.y, w, h)
         val p1 = Path().apply {
-            moveTo(f1.first.x, f1.first.y)
-            lineTo(f1.second.x, f1.second.y)
+            moveTo(f1s.x, f1s.y)
+            lineTo(f1e.x, f1e.y)
         }
         val p2 = Path().apply {
-            moveTo(f2.first.x, f2.first.y)
-            lineTo(f2.second.x, f2.second.y)
+            moveTo(f2s.x, f2s.y)
+            lineTo(f2e.x, f2e.y)
         }
         val dur = durationMs.coerceIn(160L, 1800L)
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(p1, 0L, dur))
             .addStroke(GestureDescription.StrokeDescription(p2, 0L, dur))
             .build()
-        return awaitGesture(gesture)
+        return awaitGestureDetailed(gesture).ok
     }
 
-    private suspend fun awaitGesture(gesture: GestureDescription): Boolean =
-        suspendCancellableCoroutine { cont ->
-            val dispatched = dispatchGesture(
-                gesture,
-                object : GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: GestureDescription?) {
-                        if (cont.isActive) cont.resume(true)
-                    }
-
-                    override fun onCancelled(gestureDescription: GestureDescription?) {
-                        if (cont.isActive) cont.resume(false)
-                    }
-                },
-                null
-            )
-            if (!dispatched && cont.isActive) {
-                cont.resume(false)
-            }
+    private suspend fun awaitGestureDetailed(gesture: GestureDescription): GestureDispatchResult {
+        checkGestureEnvironmentError()?.let { envErr ->
+            recordGestureError(envErr)
+            return GestureDispatchResult(false, envErr)
         }
+        val result = withTimeoutOrNull(3500L) {
+            withContext(Dispatchers.Main.immediate) {
+                suspendCancellableCoroutine<GestureDispatchResult> { cont ->
+                    val dispatched = runCatching {
+                        dispatchGesture(
+                            gesture,
+                            object : GestureResultCallback() {
+                                override fun onCompleted(gestureDescription: GestureDescription?) {
+                                    if (cont.isActive) cont.resume(GestureDispatchResult(true, "completed"))
+                                }
+
+                                override fun onCancelled(gestureDescription: GestureDescription?) {
+                                    if (cont.isActive) {
+                                        cont.resume(
+                                            GestureDispatchResult(
+                                                false,
+                                                "Gesture cancelled by Android (another touch interrupted it, the window changed, or an overlay blocked input)."
+                                            )
+                                        )
+                                    }
+                                }
+                            },
+                            mainHandler
+                        )
+                    }.getOrElse { ex ->
+                        if (cont.isActive) {
+                            cont.resume(
+                                GestureDispatchResult(
+                                    false,
+                                    "dispatchGesture threw ${ex.javaClass.simpleName}: ${ex.message.orEmpty()}"
+                                )
+                            )
+                        }
+                        return@suspendCancellableCoroutine
+                    }
+                    if (!dispatched && cont.isActive) {
+                        cont.resume(
+                            GestureDispatchResult(
+                                false,
+                                "Android rejected dispatchGesture (check Accessibility Service 'ArchCode Computer Use' is enabled and not blocked by restricted settings)."
+                            )
+                        )
+                    }
+                }
+            }
+        } ?: GestureDispatchResult(
+            false,
+            "Gesture callback timed out after 3.5s. Ensure Accessibility Service is bound and the screen is responsive."
+        )
+
+        if (result.ok) {
+            recordGestureError("")
+        } else {
+            recordGestureError(result.reason)
+        }
+        return result
+    }
+
+    private fun recordGestureError(msg: String) {
+        lastGestureFailureReason = msg
+        _runtimeState.update { it.copy(lastGestureError = msg) }
+    }
 
     fun rootOrWindowRoot(): AccessibilityNodeInfo? {
         rootInActiveWindow?.let { return it }
@@ -296,6 +439,63 @@ class ArchCodeAccessibilityService : AccessibilityService() {
             windows?.firstOrNull { it.isActive && it.root != null }?.root?.let { return it }
         }
         return null
+    }
+
+    /**
+     * Native zero-popup screenshot fallback supported on Android 11+ (API 30+),
+     * including Android 12 / XOS 12. Returns a scaled ARGB_8888 bitmap or null.
+     */
+    suspend fun captureScreenshotBitmap(maxDimension: Int = 1080): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        if (checkGestureEnvironmentError() != null) return null
+        return withTimeoutOrNull(3500L) {
+            suspendCancellableCoroutine<Bitmap?> { cont ->
+                val started = runCatching {
+                    takeScreenshot(
+                        Display.DEFAULT_DISPLAY,
+                        mainExecutor,
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(screenshot: ScreenshotResult) {
+                                val bmp = runCatching {
+                                    val buffer = screenshot.hardwareBuffer
+                                    try {
+                                        val cs = screenshot.colorSpace ?: ColorSpace.get(ColorSpace.Named.SRGB)
+                                        val hw = Bitmap.wrapHardwareBuffer(buffer, cs)
+                                        val soft = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                                        hw?.recycle()
+                                        soft?.let { raw ->
+                                            val maxSide = maxOf(raw.width, raw.height)
+                                            if (maxSide > maxDimension && maxDimension > 0) {
+                                                val scale = maxDimension.toFloat() / maxSide.toFloat()
+                                                val scaled = Bitmap.createScaledBitmap(
+                                                    raw,
+                                                    (raw.width * scale).toInt().coerceAtLeast(1),
+                                                    (raw.height * scale).toInt().coerceAtLeast(1),
+                                                    true
+                                                )
+                                                if (scaled !== raw) raw.recycle()
+                                                scaled
+                                            } else {
+                                                raw
+                                            }
+                                        }
+                                    } finally {
+                                        buffer.close()
+                                    }
+                                }.getOrNull()
+                                if (cont.isActive) cont.resume(bmp)
+                            }
+
+                            override fun onFailure(errorCode: Int) {
+                                if (cont.isActive) cont.resume(null)
+                            }
+                        }
+                    )
+                    true
+                }.getOrDefault(false)
+                if (!started && cont.isActive) cont.resume(null)
+            }
+        }
     }
 
     companion object {
