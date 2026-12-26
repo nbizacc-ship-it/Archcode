@@ -14,6 +14,19 @@ import com.example.agent.AgentToolLog
 import com.example.agent.AgentWorkspaceFile
 import com.example.agent.McpClientManager
 import com.example.agent.McpServerConfig
+import com.example.agent.intelligence.GraphEdgeEntity
+import com.example.agent.intelligence.GraphNodeEntity
+import com.example.agent.intelligence.GrowthSnapshotEntity
+import com.example.agent.intelligence.IntelligenceRepository
+import com.example.agent.intelligence.SubAgentRunEntity
+import com.example.agent.intelligence.TrainerDrillEntity
+import com.example.agent.intelligence.TrainerRuntimeStatus
+import com.example.agent.rsi.RsiReflector
+import com.example.agent.rsi.RsiRepository
+import com.example.agent.rsi.RsiState
+import com.example.agent.subagent.ActiveWorkerState
+import com.example.agent.subagent.SubAgentOrchestrator
+import com.example.agent.trainer.OnlineTrainerScheduler
 import com.example.computeruse.AccessibilityController
 import com.example.computeruse.ComputerUseEngine
 import com.example.computeruse.ComputerUseLoopCallbacks
@@ -60,6 +73,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
@@ -99,6 +113,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val mcpClient = McpClientManager()
     private val openCodeManager = OpenCodeRuntimeManager(application)
     private val openCodeChatAdapter = OpenCodeChatAdapter(openCodeManager)
+    private val rsiRepo = RsiRepository.getInstance(application)
+    private val rsiReflector = RsiReflector(application)
+    private val intelRepo = IntelligenceRepository.getInstance(application)
+    private val trainerScheduler = OnlineTrainerScheduler.getInstance(application)
 
     val riceConfig: StateFlow<RiceConfig> = riceRepo.riceConfigFlow.stateIn(
         viewModelScope,
@@ -120,6 +138,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val safetyDashboard: StateFlow<SafetyDashboardState> = SafetyPolicyManager.state
     val screenCaptureState: StateFlow<ScreenCaptureState> = ScreenCaptureManager.state
     val openCodeState: StateFlow<OpenCodeRuntimeState> = openCodeManager.state
+    val rsiState: StateFlow<RsiState> = rsiRepo.state
+
+    val graphNodes: StateFlow<List<GraphNodeEntity>> = intelRepo.nodesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val graphEdges: StateFlow<List<GraphEdgeEntity>> = intelRepo.edgesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val trainerDrills: StateFlow<List<TrainerDrillEntity>> = intelRepo.drillsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val growthSnapshots: StateFlow<List<GrowthSnapshotEntity>> = intelRepo.growthSnapshotsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val subAgentRuns: StateFlow<List<SubAgentRunEntity>> = intelRepo.subAgentRunsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val activeSubAgents: StateFlow<List<ActiveWorkerState>> = SubAgentOrchestrator.activeWorkers
+    val trainerStatus: StateFlow<TrainerRuntimeStatus> = intelRepo.trainerStatus
 
     val recentTasks: StateFlow<List<AgentTaskEntity>> = db.taskDao().observeRecentTasks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -239,6 +271,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             db.providerConfigDao().observeAll().collect { list ->
                 openCodeManager.updateConfiguredProviders(list)
             }
+        }
+        viewModelScope.launch {
+            rsiRepo.ensureInitialized(agentConfig.value.rsiTokenCap)
+        }
+        viewModelScope.launch {
+            intelRepo.ensureBootstrapped()
+        }
+        viewModelScope.launch {
+            agentRepo.configFlow
+                .distinctUntilChanged { a, b ->
+                    a.trainerEnabled == b.trainerEnabled &&
+                        a.trainerIntervalMinutes == b.trainerIntervalMinutes
+                }
+                .collect { cfg ->
+                    if (cfg.trainerEnabled) {
+                        trainerScheduler.startOrReschedule(
+                            getAgentConfig = { agentConfig.value },
+                            getProviders = { db.providerConfigDao().getAllOnce() },
+                            getActiveProviderId = { riceConfig.value.activeProviderId },
+                            getActiveModelId = { riceConfig.value.activeModelId }
+                        )
+                    } else {
+                        trainerScheduler.stop()
+                    }
+                }
         }
         refreshComputerUseDashboard()
     }
@@ -795,6 +852,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshRsiPlaybook() {
+        viewModelScope.launch {
+            rsiRepo.refreshFromDisk(agentConfig.value.rsiTokenCap)
+        }
+    }
+
+    fun saveRsiMarkdown(rawMarkdown: String, onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            rsiRepo.saveManualMarkdown(rawMarkdown, agentConfig.value.rsiTokenCap)
+                .onSuccess { st -> onResult("Saved RSI.md v${st.version} (${st.tokenEstimate}/${st.tokenCap} tok)") }
+                .onFailure { err -> onResult("Save failed: ${err.message ?: "invalid content"}") }
+        }
+    }
+
+    fun toggleRsiRulePin(ruleId: String) {
+        viewModelScope.launch {
+            rsiRepo.toggleRulePin(ruleId, agentConfig.value.rsiTokenCap)
+        }
+    }
+
+    fun deleteRsiRule(ruleId: String) {
+        viewModelScope.launch {
+            rsiRepo.deleteRule(ruleId, agentConfig.value.rsiTokenCap)
+        }
+    }
+
+    fun restoreRsiSnapshot(version: Int, onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            rsiRepo.restoreSnapshot(version, agentConfig.value.rsiTokenCap)
+                .onSuccess { st -> onResult("Restored v$version as RSI v${st.version}") }
+                .onFailure { err -> onResult("Restore failed: ${err.message}") }
+        }
+    }
+
+    fun resetRsiPlaybook(onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            val st = rsiRepo.resetToStarter(agentConfig.value.rsiTokenCap)
+            onResult("Reset RSI playbook to v${st.version}")
+        }
+    }
+
+    fun reflectRsiNow(onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            val trace = rsiRepo.getLastTrace()
+            if (trace == null) {
+                onResult("Run a task first so there is a trace to reflect on.")
+                return@launch
+            }
+            val allProviders = db.providerConfigDao().getAllOnce().filter { it.isEnabled }
+            val cfg = riceConfig.value
+            val selectedProv = allProviders.firstOrNull { it.id == cfg.activeProviderId }
+                ?: allProviders.firstOrNull { it.id == "pollinations" || it.apiFormat == "FIREBASE_AI" || (it.apiKey.isNotBlank() && it.apiKey != "zero-key") }
+            if (selectedProv == null) {
+                onResult("No usable provider enabled for reflection.")
+                return@launch
+            }
+            val model = if (selectedProv.id == cfg.activeProviderId && cfg.activeModelId.isNotBlank()) {
+                cfg.activeModelId
+            } else {
+                selectedProv.defaultModelId
+            }
+            val res = rsiReflector.runReflectionNow(
+                trace = trace,
+                provider = selectedProv,
+                targetModel = model,
+                allProviders = allProviders,
+                tokenCap = agentConfig.value.rsiTokenCap
+            )
+            onResult(res?.summary ?: "Reflection complete (no new delta).")
+        }
+    }
+
     fun toggleAgentSkill(skillId: String, enabled: Boolean) {
         updateAgentConfig { cfg ->
             cfg.copy(skills = cfg.skills.map { if (it.id == skillId) it.copy(isEnabled = enabled) else it })
@@ -1138,4 +1267,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openCodeVerificationReport(): String = openCodeManager.buildVerificationReportText()
+
+    // --- Intelligence DB, Reasoning Graph & Online Trainer ---
+
+    fun runTrainerDrillNow(onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            val res = trainerScheduler.runSingleDrillNow(
+                agentConfig = agentConfig.value,
+                providers = db.providerConfigDao().getAllOnce(),
+                activeProviderId = riceConfig.value.activeProviderId,
+                activeModelId = riceConfig.value.activeModelId
+            )
+            if (res != null) {
+                onResult("Drill ${res.outcome} (${res.score}/100) · Tier ${res.tier}")
+            } else {
+                onResult(intelRepo.trainerStatus.value.lastMessage)
+            }
+        }
+    }
+
+    fun toggleGraphNodePin(nodeId: String) {
+        viewModelScope.launch {
+            intelRepo.togglePinNode(nodeId)
+        }
+    }
+
+    fun deleteGraphNode(nodeId: String) {
+        viewModelScope.launch {
+            intelRepo.deleteNode(nodeId)
+        }
+    }
+
+    fun pruneIntelligenceGraph(onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            val removed = intelRepo.pruneWeakNodes()
+            onResult(if (removed > 0) "Pruned $removed weak graph node(s)" else "Graph is already clean")
+        }
+    }
+
+    fun exportIntelligenceGraph(onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            intelRepo.exportToSharedFolder()
+                .onSuccess { path -> onResult("Exported graph JSON to $path") }
+                .onFailure { err -> onResult("Export failed: ${err.message ?: "storage error"}") }
+        }
+    }
+
+    fun resetIntelligenceDb(onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            intelRepo.resetIntelligenceDatabase()
+            onResult("Intelligence DB reset to starter graph")
+        }
+    }
+
+    override fun onCleared() {
+        trainerScheduler.stop()
+        runCatching { fallbackServer?.destroy() }
+        fallbackServer = null
+        super.onCleared()
+    }
 }

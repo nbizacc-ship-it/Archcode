@@ -7,6 +7,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
@@ -104,10 +105,14 @@ class GitHubRepository {
     ): Result<List<GitHubTreeItem>> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanPath = path.trim('/')
+            val encOwner = encodeSegment(owner)
+            val encRepo = encodeSegment(repo)
+            val encBranch = encodeSegment(branch)
+            val encPath = encodePath(cleanPath)
             val url = if (cleanPath.isEmpty()) {
-                "https://api.github.com/repos/$owner/$repo/contents?ref=$branch"
+                "https://api.github.com/repos/$encOwner/$encRepo/contents?ref=$encBranch"
             } else {
-                "https://api.github.com/repos/$owner/$repo/contents/$cleanPath?ref=$branch"
+                "https://api.github.com/repos/$encOwner/$encRepo/contents/$encPath?ref=$encBranch"
             }
             val req = requestBuilder(url, token).build()
             client.newCall(req).execute().use { resp ->
@@ -115,7 +120,12 @@ class GitHubRepository {
                 if (!resp.isSuccessful) {
                     throw IllegalStateException("GitHub HTTP ${resp.code}: ${extractGitHubError(body)}")
                 }
-                val arr = JSONArray(body)
+                val trimmed = body.trim()
+                val arr = when {
+                    trimmed.startsWith("[") -> JSONArray(trimmed)
+                    trimmed.startsWith("{") -> JSONArray().put(JSONObject(trimmed))
+                    else -> JSONArray()
+                }
                 val items = mutableListOf<GitHubTreeItem>()
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
@@ -143,7 +153,11 @@ class GitHubRepository {
     ): Result<GitHubFileContent> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanPath = path.trim('/')
-            val req = requestBuilder("https://api.github.com/repos/$owner/$repo/contents/$cleanPath?ref=$branch", token).build()
+            val encOwner = encodeSegment(owner)
+            val encRepo = encodeSegment(repo)
+            val encBranch = encodeSegment(branch)
+            val encPath = encodePath(cleanPath)
+            val req = requestBuilder("https://api.github.com/repos/$encOwner/$encRepo/contents/$encPath?ref=$encBranch", token).build()
             client.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
@@ -172,9 +186,12 @@ class GitHubRepository {
                     String(bytes, StandardCharsets.UTF_8)
                 } else {
                     val dlUrl = obj.optString("download_url")
-                    if (dlUrl.isNotBlank() && dlUrl != "null") {
+                    if (dlUrl.startsWith("https://")) {
                         client.newCall(requestBuilder(dlUrl, token).build()).execute().use { dlResp ->
-                            dlResp.body?.string().orEmpty()
+                            if (!dlResp.isSuccessful) {
+                                throw IllegalStateException("Download HTTP ${dlResp.code}")
+                            }
+                            dlResp.body?.string().orEmpty().take(350_000)
                         }
                     } else {
                         ""
@@ -184,6 +201,12 @@ class GitHubRepository {
             }
         }
     }
+
+    private fun encodeSegment(raw: String): String =
+        URLEncoder.encode(raw.trim(), "UTF-8").replace("+", "%20")
+
+    private fun encodePath(cleanPath: String): String =
+        cleanPath.split('/').filter { it.isNotBlank() }.joinToString("/") { encodeSegment(it) }
 
     private fun extractGitHubError(body: String): String {
         return runCatching { JSONObject(body).optString("message") }

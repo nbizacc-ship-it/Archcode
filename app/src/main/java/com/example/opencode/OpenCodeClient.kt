@@ -155,8 +155,9 @@ class OpenCodeClient(
             if (paths.any { it == "/global/health" }) runCatching { fetchInfoPath(base, "/global/health") } else Result.failure(IllegalStateException("skipped"))
         }
 
-        if (infoProbe.exceptionOrNull() is OpenCodeClientException.Unauthorized) {
-            throw infoProbe.exceptionOrNull()!!
+        val infoAuthErr = infoProbe.exceptionOrNull()
+        if (infoAuthErr is OpenCodeClientException.Unauthorized) {
+            throw infoAuthErr
         }
 
         val primaryHealth = infoProbe.getOrNull() ?: healthProbe.getOrNull()

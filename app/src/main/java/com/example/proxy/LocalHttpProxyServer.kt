@@ -10,6 +10,10 @@ import com.example.agent.AgentToolExecutor
 import com.example.agent.AgentWorkspaceFile
 import com.example.agent.McpClientManager
 import com.example.agent.McpServerConfig
+import com.example.agent.intelligence.IntelligenceRepository
+import com.example.agent.intelligence.ReasoningGraphEngine
+import com.example.agent.rsi.RsiRepository
+import com.example.agent.trainer.OnlineTrainerScheduler
 import com.example.computeruse.ComputerUseEngine
 import com.example.computeruse.ComputerUseLoopCallbacks
 import com.example.computeruse.ComputerUseToolRegistry
@@ -59,6 +63,9 @@ class LocalHttpProxyServer(
     private val db = AppDatabase.getInstance(context)
     private val sandboxGemini = SandboxGeminiProvider(context.applicationContext)
     private val agentRepo = AgentRepository(context.applicationContext)
+    private val rsiRepo = RsiRepository.getInstance(context.applicationContext)
+    private val intelRepo = IntelligenceRepository.getInstance(context.applicationContext)
+    private val trainerScheduler = OnlineTrainerScheduler.getInstance(context.applicationContext)
     private val computerUseEngine = ComputerUseEngine(context.applicationContext, port)
     private val toolExecutor = computerUseEngine.toolExecutor
     private val mcpClient = McpClientManager()
@@ -144,6 +151,7 @@ class LocalHttpProxyServer(
                 return
             }
 
+            try {
             when {
                 request.method == "GET" && (request.path == "/" || request.path == "/index.html") -> {
                     ProxyRuntimeManager.appendLog("GET", request.path, "Served Chrome Web Console")
@@ -160,11 +168,20 @@ class LocalHttpProxyServer(
 
                 request.method == "GET" && request.path == "/api/agent" -> {
                     val cfg = agentRepo.getConfigOnce()
+                    rsiRepo.ensureInitialized(cfg.rsiTokenCap)
                     writeJson(output, 200, agentStateJson(cfg).toString())
                 }
 
                 request.method == "POST" && request.path == "/api/agent" -> {
                     handleAgentApiPost(request.body, output)
+                }
+
+                request.method == "GET" && request.path == "/api/intelligence" -> {
+                    writeJson(output, 200, intelligenceStateJson().toString(), allowedOrigin)
+                }
+
+                request.method == "POST" && request.path == "/api/intelligence" -> {
+                    handleIntelligencePost(request.body, output, allowedOrigin)
                 }
 
                 request.method == "GET" && request.path == "/api/computer-use" -> {
@@ -334,6 +351,18 @@ class LocalHttpProxyServer(
 
                 else -> {
                     writeJson(output, 404, JSONObject().put("error", "Not found: ${request.path}").toString())
+                }
+            }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                runCatching {
+                    writeJson(
+                        output,
+                        500,
+                        JSONObject().put("error", ex.message ?: "Internal proxy error").toString(),
+                        allowedOrigin
+                    )
                 }
             }
         }
@@ -867,6 +896,48 @@ class LocalHttpProxyServer(
                 }
             )
         }
+        val rsi = rsiRepo.state.value
+        val rsiSnapshotsArr = JSONArray()
+        rsi.snapshots.take(20).forEach { snap ->
+            rsiSnapshotsArr.put(
+                JSONObject().apply {
+                    put("version", snap.version)
+                    put("timestampMs", snap.timestampMs)
+                    put("triggerTaskGoal", snap.triggerTaskGoal)
+                    put("deltaSummary", snap.deltaSummary)
+                    put("tokenEstimate", snap.tokenEstimate)
+                    put("source", snap.source)
+                }
+            )
+        }
+        val rsiRulesArr = JSONArray()
+        rsi.rules.forEach { r ->
+            rsiRulesArr.put(
+                JSONObject().apply {
+                    put("id", r.id)
+                    put("kind", r.kind.name)
+                    put("scope", r.scope)
+                    put("text", r.text)
+                    put("confidence", r.confidence)
+                    put("wins", r.wins)
+                    put("fails", r.fails)
+                    put("pinned", r.pinned)
+                }
+            )
+        }
+        val rsiJson = JSONObject().apply {
+            put("version", rsi.version)
+            put("markdown", rsi.markdownContent)
+            put("tokenEstimate", rsi.tokenEstimate)
+            put("tokenCap", cfg.rsiTokenCap)
+            put("syncTarget", rsi.syncTarget.label)
+            put("syncPath", rsi.syncPathLabel)
+            put("lastStatus", rsi.lastStatus)
+            put("lastDeltaBadge", rsi.lastDeltaBadge)
+            put("isReflecting", rsi.isReflecting)
+            put("rules", rsiRulesArr)
+            put("snapshots", rsiSnapshotsArr)
+        }
         return JSONObject().apply {
             put("agentModeEnabled", cfg.agentModeEnabled)
             put("allowPhoneTools", cfg.allowPhoneTools)
@@ -875,6 +946,10 @@ class LocalHttpProxyServer(
             put("requireApprovalForConsequential", cfg.requireApprovalForConsequential)
             put("maxToolSteps", cfg.maxToolSteps)
             put("systemInstructions", cfg.systemInstructions)
+            put("rsiEnabled", cfg.rsiEnabled)
+            put("rsiAutoReflect", cfg.rsiAutoReflect)
+            put("rsiTokenCap", cfg.rsiTokenCap)
+            put("rsi", rsiJson)
             put("skills", skillsArr)
             put("mcpServers", mcpArr)
             put("tools", toolsArr)
@@ -974,6 +1049,39 @@ class LocalHttpProxyServer(
             "delete_file" -> {
                 toolExecutor.deleteWorkspaceFile(body.optString("path"))
             }
+            "rsi_refresh" -> {
+                rsiRepo.refreshFromDisk(agentRepo.getConfigOnce().rsiTokenCap)
+            }
+            "rsi_save" -> {
+                val cap = agentRepo.getConfigOnce().rsiTokenCap
+                val res = rsiRepo.saveManualMarkdown(body.optString("markdown"), cap)
+                mcpResultMsg = res.fold(
+                    onSuccess = { "Saved RSI.md v${it.version}" },
+                    onFailure = { "Error: ${it.message ?: "invalid RSI.md"}" }
+                )
+            }
+            "rsi_pin" -> {
+                val cap = agentRepo.getConfigOnce().rsiTokenCap
+                rsiRepo.toggleRulePin(body.optString("ruleId"), cap)
+            }
+            "rsi_delete" -> {
+                val cap = agentRepo.getConfigOnce().rsiTokenCap
+                rsiRepo.deleteRule(body.optString("ruleId"), cap)
+            }
+            "rsi_restore" -> {
+                val cap = agentRepo.getConfigOnce().rsiTokenCap
+                val ver = body.optInt("version", -1)
+                val res = rsiRepo.restoreSnapshot(ver, cap)
+                mcpResultMsg = res.fold(
+                    onSuccess = { "Restored v$ver as v${it.version}" },
+                    onFailure = { "Error: ${it.message ?: "restore failed"}" }
+                )
+            }
+            "rsi_reset" -> {
+                val cap = agentRepo.getConfigOnce().rsiTokenCap
+                val st = rsiRepo.resetToStarter(cap)
+                mcpResultMsg = "Reset RSI.md to v${st.version}"
+            }
             "reset_defaults" -> {
                 agentRepo.updateConfig { AgentConfig() }
             }
@@ -986,7 +1094,14 @@ class LocalHttpProxyServer(
                         allowComputerUse = if (body.has("allowComputerUse")) body.optBoolean("allowComputerUse") else cur.allowComputerUse,
                         requireApprovalForConsequential = if (body.has("requireApprovalForConsequential")) body.optBoolean("requireApprovalForConsequential") else cur.requireApprovalForConsequential,
                         maxToolSteps = if (body.has("maxToolSteps")) body.optInt("maxToolSteps").coerceIn(1, 16) else cur.maxToolSteps,
-                        systemInstructions = if (body.has("systemInstructions")) body.optString("systemInstructions") else cur.systemInstructions
+                        systemInstructions = if (body.has("systemInstructions")) body.optString("systemInstructions") else cur.systemInstructions,
+                        rsiEnabled = if (body.has("rsiEnabled")) body.optBoolean("rsiEnabled") else cur.rsiEnabled,
+                        rsiAutoReflect = if (body.has("rsiAutoReflect")) body.optBoolean("rsiAutoReflect") else cur.rsiAutoReflect,
+                        rsiTokenCap = if (body.has("rsiTokenCap")) body.optInt("rsiTokenCap").coerceIn(200, 1600) else cur.rsiTokenCap,
+                        subAgentsEnabled = if (body.has("subAgentsEnabled")) body.optBoolean("subAgentsEnabled") else cur.subAgentsEnabled,
+                        trainerEnabled = if (body.has("trainerEnabled")) body.optBoolean("trainerEnabled") else cur.trainerEnabled,
+                        trainerIntervalMinutes = if (body.has("trainerIntervalMinutes")) body.optInt("trainerIntervalMinutes").coerceIn(5, 60) else cur.trainerIntervalMinutes,
+                        graphInjectionEnabled = if (body.has("graphInjectionEnabled")) body.optBoolean("graphInjectionEnabled") else cur.graphInjectionEnabled
                     )
                 }
                 SafetyPolicyManager.setConfirmationPolicy(agentRepo.getConfigOnce().requireApprovalForConsequential)
@@ -998,6 +1113,129 @@ class LocalHttpProxyServer(
             if (mcpResultMsg.isNotBlank()) put("message", mcpResultMsg)
         }
         writeJson(output, 200, resp.toString())
+    }
+
+    private suspend fun intelligenceStateJson(): JSONObject {
+        intelRepo.ensureBootstrapped()
+        val cfg = agentRepo.getConfigOnce()
+        val nodes = intelRepo.getAllNodesOnce()
+        val edges = intelRepo.edgesFlow.first()
+        val drills = intelRepo.getRecentDrillsOnce(25)
+        val runs = intelRepo.subAgentRunsFlow.first().take(15)
+        val status = intelRepo.trainerStatus.value
+        val metrics = ReasoningGraphEngine.computeRollingMetrics(drills, nodes.size, edges.size, status.currentTier)
+
+        val nodesArr = JSONArray()
+        nodes.sortedByDescending { (if (it.pinned) 10.0 else 0.0) + it.confidence }.take(30).forEach { n ->
+            nodesArr.put(JSONObject().apply {
+                put("id", n.id)
+                put("kind", n.kind)
+                put("label", n.label)
+                put("detail", n.detail)
+                put("domain", n.domain)
+                put("confidence", n.confidence)
+                put("wins", n.wins)
+                put("fails", n.fails)
+                put("pinned", n.pinned)
+            })
+        }
+        val drillsArr = JSONArray()
+        drills.forEach { d ->
+            drillsArr.put(JSONObject().apply {
+                put("id", d.id)
+                put("tier", d.tier)
+                put("category", d.category)
+                put("scenarioTitle", d.scenarioTitle)
+                put("outcome", d.outcome)
+                put("score", d.score)
+                put("errorClass", d.errorClass)
+                put("latencyMs", d.durationMs)
+            })
+        }
+        val runsArr = JSONArray()
+        runs.forEach { r ->
+            runsArr.put(JSONObject().apply {
+                put("id", r.id)
+                put("role", r.role)
+                put("objective", r.goal)
+                put("status", r.status)
+                put("durationMs", r.durationMs)
+                put("summary", r.resultSummary)
+            })
+        }
+        return JSONObject().apply {
+            put("nodeCount", nodes.size)
+            put("edgeCount", edges.size)
+            put("rollingPassRate", metrics.rollingPassRate)
+            put("errorEliminationRate", metrics.errorEliminationRate)
+            put("avgDrillScore", metrics.avgDrillScore)
+            put("currentTier", status.currentTier)
+            put("drillsToday", status.drillsToday)
+            put("isRunningDrill", status.isRunningDrill)
+            put("lastMessage", status.lastMessage)
+            put("subAgentsEnabled", cfg.subAgentsEnabled)
+            put("trainerEnabled", cfg.trainerEnabled)
+            put("trainerIntervalMinutes", cfg.trainerIntervalMinutes)
+            put("graphInjectionEnabled", cfg.graphInjectionEnabled)
+            put("nodes", nodesArr)
+            put("drills", drillsArr)
+            put("subAgentRuns", runsArr)
+        }
+    }
+
+    private suspend fun handleIntelligencePost(rawBody: String, output: OutputStream, allowedOrigin: String?) {
+        val body = runCatching { JSONObject(rawBody) }.getOrNull()
+        if (body == null) {
+            writeJson(output, 400, JSONObject().put("error", "Invalid JSON").toString(), allowedOrigin)
+            return
+        }
+        val action = body.optString("action")
+        var msg = ""
+        when (action) {
+            "run_drill" -> {
+                val cfg = agentRepo.getConfigOnce()
+                val providers = db.providerConfigDao().getAllOnce()
+                val activeProv = providers.firstOrNull { it.isEnabled && (it.id == "pollinations" || it.apiKey.isNotBlank()) }
+                val res = trainerScheduler.runSingleDrillNow(
+                    agentConfig = cfg,
+                    providers = providers,
+                    activeProviderId = activeProv?.id ?: "pollinations",
+                    activeModelId = activeProv?.defaultModelId ?: "openai-fast"
+                )
+                msg = if (res != null) "Drill ${res.outcome} (${res.score}/100) · Tier ${res.tier}" else intelRepo.trainerStatus.value.lastMessage
+            }
+            "prune" -> {
+                val count = intelRepo.pruneWeakNodes()
+                msg = if (count > 0) "Pruned $count weak node(s)" else "Graph is already clean"
+            }
+            "export" -> {
+                msg = intelRepo.exportToSharedFolder().fold(
+                    onSuccess = { "Exported to $it" },
+                    onFailure = { "Error: ${it.message ?: "export failed"}" }
+                )
+            }
+            "reset" -> {
+                intelRepo.resetIntelligenceDatabase()
+                msg = "Intelligence DB reset"
+            }
+            "toggle_pin" -> {
+                intelRepo.togglePinNode(body.optString("nodeId"))
+                msg = "Updated pin"
+            }
+            "delete_node" -> {
+                intelRepo.deleteNode(body.optString("nodeId"))
+                msg = "Deleted node"
+            }
+            else -> {
+                writeJson(output, 400, JSONObject().put("error", "Unknown intelligence action").toString(), allowedOrigin)
+                return
+            }
+        }
+        val resp = intelligenceStateJson().apply {
+            put("ok", true)
+            put("message", msg)
+        }
+        writeJson(output, 200, resp.toString(), allowedOrigin)
     }
 
     private suspend fun buildComputerUseStateJson(): JSONObject {
@@ -1991,8 +2229,10 @@ class LocalHttpProxyServer(
                 headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
             }
         }
-        val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-        if (contentLength < 0 || contentLength > MAX_REQUEST_BODY_BYTES) return null
+        val rawContentLen = headers["content-length"]?.trim()
+        val contentLengthLong = if (rawContentLen.isNullOrEmpty()) 0L else (rawContentLen.toLongOrNull() ?: return null)
+        if (contentLengthLong < 0L || contentLengthLong > MAX_REQUEST_BODY_BYTES.toLong()) return null
+        val contentLength = contentLengthLong.toInt()
         val bodyBytes = ByteArray(contentLength)
         var readTotal = 0
         while (readTotal < contentLength) {

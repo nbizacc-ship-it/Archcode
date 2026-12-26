@@ -291,6 +291,8 @@
         <button id="tabBtn_sites" onclick="switchAgentTab('sites')">Workspace (/preview/)</button>
         <button id="tabBtn_skills" onclick="switchAgentTab('skills')">Skills &amp; CLAUDE.md</button>
         <button id="tabBtn_mcp" onclick="switchAgentTab('mcp')">MCP Servers</button>
+        <button id="tabBtn_rsi" onclick="switchAgentTab('rsi')">RSI.md</button>
+        <button id="tabBtn_intelligence" onclick="switchAgentTab('intelligence')">Intelligence</button>
       </div>
       <div id="agentTabBody" style="display:flex;flex-direction:column;gap:8px;"></div>
     </div>
@@ -658,8 +660,9 @@
 
     function switchAgentTab(tab) {
       currentAgentTab = tab;
-      ["computer_use", "sites", "skills", "mcp"].forEach(t => {
-        document.getElementById("tabBtn_" + t).className = (t === tab) ? "active" : "";
+      ["computer_use", "sites", "skills", "mcp", "rsi", "intelligence"].forEach(t => {
+        const el = document.getElementById("tabBtn_" + t);
+        if (el) el.className = (t === tab) ? "active" : "";
       });
       renderAgentTab();
     }
@@ -901,6 +904,179 @@
           row.appendChild(meta);
           body.appendChild(row);
         });
+      } else if (currentAgentTab === "rsi") {
+        const rsi = st.rsi || { version: 1, markdown: "", tokenEstimate: 0, tokenCap: 600, syncTarget: "Internal", lastStatus: "Ready", rules: [], snapshots: [] };
+        const header = document.createElement("div");
+        header.className = "provider-row";
+        const tokEst = Number(rsi.tokenEstimate) || 0;
+        const tokCap = Number(rsi.tokenCap) || 600;
+        header.innerHTML = `
+          <div class="provider-head">
+            <div><strong>RSI.md (v${escapeHtml(String(rsi.version || 1))})</strong> <span class="badge ok">${escapeHtml(String(rsi.syncTarget || ""))}</span></div>
+            <span style="font-size:11px;color:var(--muted);">${escapeHtml(String(tokEst))}/${escapeHtml(String(tokCap))} tok</span>
+          </div>
+          <div style="font-size:11px;color:var(--muted);margin:4px 0;">${escapeHtml(String(rsi.lastStatus || "Ready"))}</div>
+          <textarea id="rsiEditorArea" style="width:100%;height:180px;font-family:monospace;font-size:11px;"></textarea>
+          <div style="display:flex;gap:6px;margin-top:6px;">
+            <button class="primary" id="rsiSaveBtn">Save RSI.md</button>
+            <button id="rsiReloadBtn">Reload</button>
+          </div>
+        `;
+        header.querySelector("#rsiEditorArea").value = String(rsi.markdown || "");
+        header.querySelector("#rsiSaveBtn").addEventListener("click", () => {
+          postAgent({ action: "rsi_save", markdown: document.getElementById("rsiEditorArea").value })
+            .then(r => { if (r && r.message) alert(r.message); });
+        });
+        header.querySelector("#rsiReloadBtn").addEventListener("click", () => postAgent({ action: "rsi_refresh" }));
+        body.appendChild(header);
+
+        const snaps = Array.isArray(rsi.snapshots) ? rsi.snapshots : [];
+        if (snaps.length > 0) {
+          const histTitle = document.createElement("div");
+          histTitle.style.cssText = "font-size:11px;color:var(--muted);margin:8px 0 4px;";
+          histTitle.textContent = "Version History (" + snaps.length + "/20)";
+          body.appendChild(histTitle);
+          snaps.forEach(sn => {
+            const row = document.createElement("div");
+            row.className = "provider-row";
+            const head = document.createElement("div");
+            head.className = "provider-head";
+            const info = document.createElement("div");
+            info.innerHTML = `<strong>v${escapeHtml(String(sn.version))}</strong> · <span style="font-size:10px;color:var(--peach);">${escapeHtml(String(sn.source || ""))}</span> <span style="font-size:10px;color:var(--muted);">${escapeHtml(String(sn.deltaSummary || ""))}</span>`;
+            head.appendChild(info);
+            if (Number(sn.version) !== Number(rsi.version)) {
+              const btn = document.createElement("button");
+              btn.textContent = "Restore";
+              btn.addEventListener("click", () => {
+                postAgent({ action: "rsi_restore", version: Number(sn.version) })
+                  .then(r => { if (r && r.message) alert(r.message); });
+              });
+              head.appendChild(btn);
+            }
+            const goal = document.createElement("div");
+            goal.style.cssText = "font-size:10px;color:var(--muted);";
+            goal.textContent = String(sn.triggerTaskGoal || "");
+            row.appendChild(head);
+            row.appendChild(goal);
+            body.appendChild(row);
+          });
+        }
+      } else if (currentAgentTab === "intelligence") {
+        const loading = document.createElement("div");
+        loading.className = "provider-row";
+        loading.textContent = "Loading Intelligence DB...";
+        body.appendChild(loading);
+        fetch("/api/intelligence")
+          .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+          .then(intel => {
+            if (currentAgentTab !== "intelligence") return;
+            body.innerHTML = "";
+            const passPct = Math.round((Number(intel.rollingPassRate) || 0) * 100);
+            const errPct = Math.round((Number(intel.errorEliminationRate) || 0) * 100);
+            const summary = document.createElement("div");
+            summary.className = "provider-row";
+            summary.innerHTML = `
+              <div class="provider-head">
+                <div><strong>Reasoning Graph &amp; Trainer</strong> <span class="badge ok">Tier ${escapeHtml(String(intel.currentTier || 1))}</span></div>
+                <span style="font-size:11px;color:var(--muted);">${escapeHtml(String(intel.nodeCount || 0))} nodes · ${escapeHtml(String(intel.edgeCount || 0))} edges</span>
+              </div>
+              <div style="font-size:11px;color:var(--muted);margin:4px 0;">Pass: ${escapeHtml(String(passPct))}% · Guard: ${escapeHtml(String(errPct))}% · Drills today: ${escapeHtml(String(intel.drillsToday || 0))} · ${escapeHtml(String(intel.lastMessage || "Idle"))}</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+                <button class="primary" id="intelRunDrillBtn">Run Drill Now</button>
+                <button id="intelPruneBtn">Prune Weak</button>
+                <button id="intelExportBtn">Export JSON</button>
+              </div>
+            `;
+            const sendIntelAction = (action) => {
+              fetch("/api/intelligence", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action })
+              }).then(r => {
+                if (!r.ok) throw new Error("HTTP " + r.status);
+                return r.json();
+              }).then(res => {
+                if (res && res.message) alert(res.message);
+                renderAgentHub();
+              }).catch(err => {
+                alert("Action failed: " + (err && err.message ? err.message : "network error"));
+              });
+            };
+            summary.querySelector("#intelRunDrillBtn").addEventListener("click", () => sendIntelAction("run_drill"));
+            summary.querySelector("#intelPruneBtn").addEventListener("click", () => sendIntelAction("prune"));
+            summary.querySelector("#intelExportBtn").addEventListener("click", () => sendIntelAction("export"));
+            body.appendChild(summary);
+
+            const drills = Array.isArray(intel.drills) ? intel.drills.slice(0, 8) : [];
+            if (drills.length > 0) {
+              const dt = document.createElement("div");
+              dt.style.cssText = "font-size:11px;color:var(--muted);margin:6px 0 2px;";
+              dt.textContent = "Recent Trainer Drills";
+              body.appendChild(dt);
+              drills.forEach(d => {
+                const row = document.createElement("div");
+                row.className = "provider-row";
+                const head = document.createElement("div");
+                head.className = "provider-head";
+                const left = document.createElement("span");
+                left.textContent = `T${d.tier} · ${d.scenarioTitle || d.category}`;
+                const right = document.createElement("span");
+                right.className = "badge " + ((d.outcome === "PASS" || d.outcome === "RECOVERED") ? "ok" : "err");
+                right.textContent = `${d.outcome} ${d.score}`;
+                head.appendChild(left);
+                head.appendChild(right);
+                row.appendChild(head);
+                body.appendChild(row);
+              });
+            }
+
+            const nodes = Array.isArray(intel.nodes) ? intel.nodes.slice(0, 10) : [];
+            if (nodes.length > 0) {
+              const nt = document.createElement("div");
+              nt.style.cssText = "font-size:11px;color:var(--muted);margin:6px 0 2px;";
+              nt.textContent = "Top Reasoning Graph Nodes";
+              body.appendChild(nt);
+              nodes.forEach(n => {
+                const row = document.createElement("div");
+                row.className = "provider-row";
+                const head = document.createElement("div");
+                head.className = "provider-head";
+                const title = document.createElement("span");
+                title.textContent = `${n.pinned ? "★ " : ""}${n.label}`;
+                const meta = document.createElement("span");
+                meta.style.cssText = "font-size:10px;color:var(--muted);";
+                meta.textContent = `${n.kind} · ${Math.round((Number(n.confidence) || 0) * 100)}%`;
+                head.appendChild(title);
+                head.appendChild(meta);
+                const detail = document.createElement("div");
+                detail.style.cssText = "font-size:10px;color:var(--muted);margin-top:2px;";
+                detail.textContent = String(n.detail || "");
+                row.appendChild(head);
+                row.appendChild(detail);
+                body.appendChild(row);
+              });
+            }
+
+            const runs = Array.isArray(intel.subAgentRuns) ? intel.subAgentRuns.slice(0, 6) : [];
+            if (runs.length > 0) {
+              const rt = document.createElement("div");
+              rt.style.cssText = "font-size:11px;color:var(--muted);margin:6px 0 2px;";
+              rt.textContent = "Recent Sub-Agent Workers";
+              body.appendChild(rt);
+              runs.forEach(r => {
+                const row = document.createElement("div");
+                row.className = "provider-row";
+                const title = document.createElement("div");
+                title.style.cssText = "font-size:11px;";
+                title.textContent = `[${r.role}] ${r.objective} — ${r.status} (${r.durationMs || 0}ms)`;
+                row.appendChild(title);
+                body.appendChild(row);
+              });
+            }
+          })
+          .catch(() => {
+            if (currentAgentTab === "intelligence") loading.textContent = "Failed to load /api/intelligence";
+          });
       }
     }
 

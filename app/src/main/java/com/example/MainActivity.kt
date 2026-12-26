@@ -113,6 +113,14 @@ fun ArchCodeApp(vm: MainViewModel = viewModel()) {
     val agentConfig by vm.agentConfig.collectAsStateWithLifecycle()
     val workspaceFiles by vm.workspaceFiles.collectAsStateWithLifecycle()
     val agentToolLogs by vm.agentToolLogs.collectAsStateWithLifecycle()
+    val rsiState by vm.rsiState.collectAsStateWithLifecycle()
+    val graphNodes by vm.graphNodes.collectAsStateWithLifecycle()
+    val graphEdges by vm.graphEdges.collectAsStateWithLifecycle()
+    val trainerDrills by vm.trainerDrills.collectAsStateWithLifecycle()
+    val growthSnapshots by vm.growthSnapshots.collectAsStateWithLifecycle()
+    val subAgentRuns by vm.subAgentRuns.collectAsStateWithLifecycle()
+    val activeSubAgents by vm.activeSubAgents.collectAsStateWithLifecycle()
+    val trainerStatus by vm.trainerStatus.collectAsStateWithLifecycle()
     val safetyDashboard by vm.safetyDashboard.collectAsStateWithLifecycle()
     val screenCaptureState by vm.screenCaptureState.collectAsStateWithLifecycle()
     val recentTasks by vm.recentTasks.collectAsStateWithLifecycle()
@@ -153,9 +161,16 @@ fun ArchCodeApp(vm: MainViewModel = viewModel()) {
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                vm.refreshComputerUseDashboard()
-                vm.refreshTermuxCheck()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    com.example.agent.trainer.OnlineTrainerScheduler.isAppForeground = true
+                    vm.refreshComputerUseDashboard()
+                    vm.refreshTermuxCheck()
+                }
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    com.example.agent.trainer.OnlineTrainerScheduler.isAppForeground = false
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -422,6 +437,27 @@ fun ArchCodeApp(vm: MainViewModel = viewModel()) {
                                     onResolveOpenCodePermission = vm::resolveOpenCodePermission,
                                     onToggleOpenCodeChecklist = vm::toggleOpenCodeChecklist,
                                     onSyncOpenCodeWorkspace = { vm.syncOpenCodeWorkspace(::showToast) },
+                                    rsiState = rsiState,
+                                    onRefreshRsi = vm::refreshRsiPlaybook,
+                                    onSaveRsiMarkdown = { md -> vm.saveRsiMarkdown(md, ::showToast) },
+                                    onToggleRsiPin = vm::toggleRsiRulePin,
+                                    onDeleteRsiRule = vm::deleteRsiRule,
+                                    onRestoreRsiSnapshot = { ver -> vm.restoreRsiSnapshot(ver, ::showToast) },
+                                    onResetRsiPlaybook = { vm.resetRsiPlaybook(::showToast) },
+                                    onReflectRsiNow = { vm.reflectRsiNow(::showToast) },
+                                    graphNodes = graphNodes,
+                                    graphEdges = graphEdges,
+                                    trainerDrills = trainerDrills,
+                                    growthSnapshots = growthSnapshots,
+                                    subAgentRuns = subAgentRuns,
+                                    activeSubAgents = activeSubAgents,
+                                    trainerStatus = trainerStatus,
+                                    onRunTrainerDrill = { vm.runTrainerDrillNow(::showToast) },
+                                    onToggleGraphNodePin = vm::toggleGraphNodePin,
+                                    onDeleteGraphNode = vm::deleteGraphNode,
+                                    onPruneIntelligenceGraph = { vm.pruneIntelligenceGraph(::showToast) },
+                                    onExportIntelligenceGraph = { vm.exportIntelligenceGraph(::showToast) },
+                                    onResetIntelligenceDb = { vm.resetIntelligenceDb(::showToast) },
                                     onNotify = ::showToast
                                 )
                             }

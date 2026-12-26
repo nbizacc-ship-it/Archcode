@@ -16,14 +16,18 @@ import com.example.R
 import com.example.data.network.RepoProviderSyncService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class LocalProxyService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var server: LocalHttpProxyServer? = null
+    @Volatile private var server: LocalHttpProxyServer? = null
+    private var bootJob: Job? = null
+    @Volatile private var stopRequested: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -45,25 +49,30 @@ class LocalProxyService : Service() {
     private fun startForegroundWithNotification(port: Int) {
         ensureNotificationChannel()
         val notification = buildNotification(port)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
         }
     }
 
     private fun bootProxy(port: Int) {
+        stopRequested = false
+        bootJob?.cancel()
         ProxyRuntimeManager.setStatus(
             status = ProxyStatus.SYNCING_REPO,
             port = port,
             summary = "Syncing free providers from alishahryar1/free-claude-code..."
         )
-        scope.launch {
+        bootJob = scope.launch {
             val syncResult = RepoProviderSyncService(applicationContext).syncFromRepo()
+            if (stopRequested || !isActive) return@launch
             ProxyRuntimeManager.updateSyncedCounts(
                 providersCount = syncResult.providersCount,
                 modelsCount = syncResult.modelsCount,
@@ -71,26 +80,39 @@ class LocalProxyService : Service() {
             )
             server?.stop()
             val instance = LocalHttpProxyServer(applicationContext, port)
+            if (stopRequested || !isActive) {
+                instance.destroy()
+                return@launch
+            }
             server = instance
             instance.start()
                 .onSuccess {
-                    ProxyRuntimeManager.setStatus(
-                        status = ProxyStatus.RUNNING,
-                        port = port,
-                        summary = syncResult.summary
-                    )
+                    if (stopRequested || !isActive) {
+                        instance.stop()
+                    } else {
+                        ProxyRuntimeManager.setStatus(
+                            status = ProxyStatus.RUNNING,
+                            port = port,
+                            summary = syncResult.summary
+                        )
+                    }
                 }
                 .onFailure { err ->
-                    ProxyRuntimeManager.setStatus(
-                        status = ProxyStatus.ERROR,
-                        port = port,
-                        errorMessage = err.message ?: "Failed to bind port $port"
-                    )
+                    if (!stopRequested) {
+                        ProxyRuntimeManager.setStatus(
+                            status = ProxyStatus.ERROR,
+                            port = port,
+                            errorMessage = err.message ?: "Failed to bind port $port"
+                        )
+                    }
                 }
         }
     }
 
     private fun stopProxy() {
+        stopRequested = true
+        bootJob?.cancel()
+        bootJob = null
         server?.stop()
         server = null
         ProxyRuntimeManager.setStatus(ProxyStatus.STOPPED)
@@ -136,7 +158,11 @@ class LocalProxyService : Service() {
     }
 
     override fun onDestroy() {
+        stopRequested = true
+        bootJob?.cancel()
+        bootJob = null
         server?.destroy()
+        server = null
         scope.cancel()
         super.onDestroy()
     }

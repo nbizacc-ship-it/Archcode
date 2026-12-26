@@ -559,8 +559,8 @@ fun RiceStudioScreen(
                         maxLines = 12,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (importErr != null) {
-                        Text(importErr!!, fontFamily = tokens.codeFont, fontSize = 11.sp, color = tokens.statusRed)
+                    importErr?.let { errText ->
+                        Text(errText, fontFamily = tokens.codeFont, fontSize = 11.sp, color = tokens.statusRed)
                     }
                 }
             },

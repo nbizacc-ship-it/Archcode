@@ -364,7 +364,7 @@ fun GitHubExplorerScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                items(state.items, key = { it.path }) { item ->
+                items(state.items.distinctBy { it.path }, key = { it.path }) { item ->
                     val isDir = item.type == "dir"
                     Row(
                         modifier = Modifier
@@ -399,7 +399,7 @@ fun GitHubExplorerScreen(
                         }
                         if (!isDir) {
                             Text(
-                                text = "${(item.size / 1024f).let { if (it < 1f) "${item.size}B" else "${"%.1f".format(it)}KB" }}",
+                                text = "${(item.size / 1024f).let { if (it < 1f) "${item.size}B" else "${String.format(java.util.Locale.US, "%.1f", it)}KB" }}",
                                 fontFamily = tokens.codeFont,
                                 fontSize = 10.5.sp,
                                 color = tokens.textMuted

@@ -1,5 +1,6 @@
 package com.example.opencode
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -8,7 +9,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 data class OpenCodeTurnOutcome(
     val openCodeSessionId: String,
@@ -118,11 +121,11 @@ class OpenCodeChatAdapter(
         val modelRef = mapModelRef(providerId, modelId, discovered)
         val priorMessageCount = runtimeManager.client.listMessages(sesId, directory).getOrNull()?.size ?: 0
 
-        val textAccumulator = StringBuilder()
-        val thinkingAccumulator = StringBuilder()
-        val toolsSeen = linkedSetOf<String>()
+        val textAccumulator = StringBuffer()
+        val thinkingAccumulator = StringBuffer()
+        val toolsSeen = Collections.synchronizedSet(linkedSetOf<String>())
         val doneSignal = CompletableDeferred<Unit>()
-        var turnError: String? = null
+        val turnError = AtomicReference<String?>(null)
         lastStreamedTextByPart.clear()
 
         val sseJob: Job = scope.launch {
@@ -143,69 +146,74 @@ class OpenCodeChatAdapter(
                         onTextDelta(ev.textDelta)
                     }
                     if (ev.errorMessage != null) {
-                        turnError = ev.errorMessage
+                        turnError.set(ev.errorMessage)
                         doneSignal.complete(Unit)
                     }
                     if (ev.isSessionIdle) {
                         doneSignal.complete(Unit)
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
                 // Handled by message/log polling reconciliation below
             }
         }
 
-        val admitRes = runtimeManager.client.sendPromptAsyncWithReceipt(
-            sessionId = sesId,
-            text = promptText,
-            providerId = modelRef.providerID,
-            modelId = modelRef.modelID,
-            agent = "build",
-            directory = directory
-        )
-        if (admitRes.isFailure) {
-            sseJob.cancel()
-            val msg = admitRes.exceptionOrNull()?.message ?: "Prompt admission failed"
-            onError(msg)
-            return OpenCodeTurnOutcome(
-                openCodeSessionId = sesId,
-                assistantText = "",
-                thinkingTrace = thinkingAccumulator.toString(),
-                toolCalls = toolsSeen.toList(),
-                errorMessage = msg
+        var pollJob: Job? = null
+        try {
+            val admitRes = runtimeManager.client.sendPromptAsyncWithReceipt(
+                sessionId = sesId,
+                text = promptText,
+                providerId = modelRef.providerID,
+                modelId = modelRef.modelID,
+                agent = "build",
+                directory = directory
             )
-        }
-
-        // Wait for SSE completion or reconcile via experimental log + /message polling
-        val pollJob = scope.launch {
-            var seqCursor = runtimeManager.state.value.lastLogSequence
-            delay(800L)
-            while (!doneSignal.isCompleted) {
-                val logRes = runtimeManager.client.fetchSessionLog(sesId, afterSeq = seqCursor, directory = directory).getOrNull()
-                if (logRes != null && logRes.supported) {
-                    seqCursor = logRes.lastSeq
-                    if (logRes.entries.any { it.eventType == "session.idle" || it.errorMessage != null }) {
-                        doneSignal.complete(Unit)
-                        break
-                    }
-                }
-                val msgs = runtimeManager.client.listMessages(sesId, directory).getOrNull().orEmpty()
-                if (msgs.size > priorMessageCount) {
-                    val lastAssistant = msgs.lastOrNull { it.role == "assistant" }
-                    if (lastAssistant != null && lastAssistant.completed && lastAssistant.text.isNotBlank()) {
-                        doneSignal.complete(Unit)
-                        break
-                    }
-                }
-                delay(750L)
+            if (admitRes.isFailure) {
+                val msg = admitRes.exceptionOrNull()?.message ?: "Prompt admission failed"
+                onError(msg)
+                return OpenCodeTurnOutcome(
+                    openCodeSessionId = sesId,
+                    assistantText = "",
+                    thinkingTrace = thinkingAccumulator.toString(),
+                    toolCalls = synchronized(toolsSeen) { toolsSeen.toList() },
+                    errorMessage = msg
+                )
             }
-        }
 
-        withTimeoutOrNull(180_000L) {
-            doneSignal.await()
+            // Wait for SSE completion or reconcile via experimental log + /message polling
+            pollJob = scope.launch {
+                var seqCursor = runtimeManager.state.value.lastLogSequence
+                delay(800L)
+                while (!doneSignal.isCompleted) {
+                    val logRes = runtimeManager.client.fetchSessionLog(sesId, afterSeq = seqCursor, directory = directory).getOrNull()
+                    if (logRes != null && logRes.supported) {
+                        seqCursor = logRes.lastSeq
+                        if (logRes.entries.any { it.eventType == "session.idle" || it.errorMessage != null }) {
+                            doneSignal.complete(Unit)
+                            break
+                        }
+                    }
+                    val msgs = runtimeManager.client.listMessages(sesId, directory).getOrNull().orEmpty()
+                    if (msgs.size > priorMessageCount) {
+                        val lastAssistant = msgs.lastOrNull { it.role == "assistant" }
+                        if (lastAssistant != null && lastAssistant.completed && lastAssistant.text.isNotBlank()) {
+                            doneSignal.complete(Unit)
+                            break
+                        }
+                    }
+                    delay(750L)
+                }
+            }
+
+            withTimeoutOrNull(180_000L) {
+                doneSignal.await()
+            }
+        } finally {
+            pollJob?.cancel()
+            sseJob.cancel()
         }
-        pollJob.cancel()
-        sseJob.cancel()
 
         // Final authoritative retrieval from GET /api/session/{id}/message
         val finalMsgs = runtimeManager.client.listMessages(sesId, directory).getOrNull().orEmpty()
@@ -218,11 +226,12 @@ class OpenCodeChatAdapter(
         if (finalAssistant != null) {
             finalAssistant.toolCalls.forEach { toolsSeen.add(it) }
         }
+        val snapshotTools = synchronized(toolsSeen) { toolsSeen.toList() }
         val finalText = finalAssistant?.text?.takeIf { it.isNotBlank() } ?: textAccumulator.toString()
         val finalThinking = buildString {
             append(thinkingAccumulator.toString())
-            if (toolsSeen.isNotEmpty() && isEmpty()) {
-                append("OpenCode tools executed: ${toolsSeen.joinToString(", ")}")
+            if (snapshotTools.isNotEmpty() && isEmpty()) {
+                append("OpenCode tools executed: ${snapshotTools.joinToString(", ")}")
             }
         }.trim()
 
@@ -230,8 +239,8 @@ class OpenCodeChatAdapter(
             openCodeSessionId = sesId,
             assistantText = finalText,
             thinkingTrace = finalThinking,
-            toolCalls = toolsSeen.toList(),
-            errorMessage = turnError
+            toolCalls = snapshotTools,
+            errorMessage = turnError.get()
         )
     }
 

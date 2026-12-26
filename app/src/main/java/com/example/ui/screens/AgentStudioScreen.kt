@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -65,6 +66,15 @@ import com.example.agent.AgentConfig
 import com.example.agent.AgentSkillsCatalog
 import com.example.agent.AgentToolLog
 import com.example.agent.AgentWorkspaceFile
+import com.example.agent.intelligence.GraphEdgeEntity
+import com.example.agent.intelligence.GraphNodeEntity
+import com.example.agent.intelligence.GrowthSnapshotEntity
+import com.example.agent.intelligence.ReasoningGraphEngine
+import com.example.agent.intelligence.SubAgentRunEntity
+import com.example.agent.intelligence.TrainerDrillEntity
+import com.example.agent.intelligence.TrainerRuntimeStatus
+import com.example.agent.rsi.RsiState
+import com.example.agent.subagent.ActiveWorkerState
 import com.example.computeruse.SafetyDashboardState
 import com.example.computeruse.ScreenCaptureState
 import com.example.data.local.AgentTaskEntity
@@ -131,6 +141,27 @@ fun AgentStudioScreen(
     onResolveOpenCodePermission: (OpenCodePermissionReply) -> Unit,
     onToggleOpenCodeChecklist: (String, Boolean) -> Unit,
     onSyncOpenCodeWorkspace: () -> Unit = {},
+    rsiState: RsiState = RsiState(),
+    onRefreshRsi: () -> Unit = {},
+    onSaveRsiMarkdown: (String) -> Unit = {},
+    onToggleRsiPin: (String) -> Unit = {},
+    onDeleteRsiRule: (String) -> Unit = {},
+    onRestoreRsiSnapshot: (Int) -> Unit = {},
+    onResetRsiPlaybook: () -> Unit = {},
+    onReflectRsiNow: () -> Unit = {},
+    graphNodes: List<GraphNodeEntity> = emptyList(),
+    graphEdges: List<GraphEdgeEntity> = emptyList(),
+    trainerDrills: List<TrainerDrillEntity> = emptyList(),
+    growthSnapshots: List<GrowthSnapshotEntity> = emptyList(),
+    subAgentRuns: List<SubAgentRunEntity> = emptyList(),
+    activeSubAgents: List<ActiveWorkerState> = emptyList(),
+    trainerStatus: TrainerRuntimeStatus = TrainerRuntimeStatus(),
+    onRunTrainerDrill: () -> Unit = {},
+    onToggleGraphNodePin: (String) -> Unit = {},
+    onDeleteGraphNode: (String) -> Unit = {},
+    onPruneIntelligenceGraph: () -> Unit = {},
+    onExportIntelligenceGraph: () -> Unit = {},
+    onResetIntelligenceDb: () -> Unit = {},
     onNotify: (String) -> Unit
 ) {
     val tokens = LocalRiceTokens.current
@@ -143,6 +174,7 @@ fun AgentStudioScreen(
     LaunchedEffect(Unit) {
         onRefreshWorkspace()
         onRefreshDashboard()
+        onRefreshRsi()
     }
 
     LazyColumn(
@@ -187,6 +219,62 @@ fun AgentStudioScreen(
                         onNotify("Reset agent instructions, skills & MCPs to defaults")
                     }) {
                         Icon(Icons.Default.RestartAlt, contentDescription = "Reset agent defaults", tint = tokens.textMuted)
+                    }
+                }
+                val showRsiChip = agentConfig.rsiShowStatusBadges && agentConfig.rsiEnabled
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (showRsiChip) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(tokens.accent.copy(alpha = 0.14f))
+                                .border(1.dp, tokens.accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                .clickable { selectedTab = 5 }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("rsi_header_status_chip"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = "Open RSI playbook", tint = tokens.accent, modifier = Modifier.size(14.dp))
+                            val deltaSuffix = if (rsiState.lastDeltaBadge.isNotBlank()) " · ${rsiState.lastDeltaBadge}" else ""
+                            Text(
+                                text = "RSI v${rsiState.version}$deltaSuffix · ${rsiState.tokenEstimate}/${agentConfig.rsiTokenCap} tok",
+                                fontFamily = tokens.codeFont,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.accent
+                            )
+                        }
+                    }
+                    val headerMetrics = remember(trainerDrills, graphNodes.size, graphEdges.size, trainerStatus.currentTier) {
+                        ReasoningGraphEngine.computeRollingMetrics(trainerDrills, graphNodes.size, graphEdges.size, trainerStatus.currentTier)
+                    }
+                    val passPct = (headerMetrics.rollingPassRate * 100).toInt()
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(tokens.secondaryAccent.copy(alpha = 0.14f))
+                            .border(1.dp, tokens.secondaryAccent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                            .clickable { selectedTab = 6 }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("intelligence_header_iq_chip"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.Hub, contentDescription = "Open Intelligence graph", tint = tokens.secondaryAccent, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = "IQ: ${graphNodes.size}n · ${passPct}% · T${trainerStatus.currentTier}",
+                            fontFamily = tokens.codeFont,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.secondaryAccent
+                        )
                     }
                 }
 
@@ -240,7 +328,9 @@ fun AgentStudioScreen(
                     "OpenCode V2" to Icons.Default.Terminal,
                     "Localhost Sites (${workspaceFiles.size})" to Icons.Default.Language,
                     "Skills & CLAUDE.md (${agentConfig.skills.count { it.isEnabled }}/${agentConfig.skills.size})" to Icons.Default.Extension,
-                    "MCP & Tools (${agentConfig.mcpServers.count { it.isEnabled }}/${agentConfig.mcpServers.size})" to Icons.Default.Hub
+                    "MCP & Tools (${agentConfig.mcpServers.count { it.isEnabled }}/${agentConfig.mcpServers.size})" to Icons.Default.Hub,
+                    "RSI.md (v${rsiState.version})" to Icons.Default.AutoAwesome,
+                    "Intelligence (${graphNodes.size}n)" to Icons.Default.Hub
                 )
                 tabs.forEachIndexed { idx, (label, icon) ->
                     val selected = selectedTab == idx
@@ -782,6 +872,45 @@ fun AgentStudioScreen(
                 }
             }
         }
+
+        if (selectedTab == 5) {
+            item {
+                RsiPlaybookSection(
+                    agentConfig = agentConfig,
+                    rsiState = rsiState,
+                    onUpdateConfig = onUpdateConfig,
+                    onRefresh = onRefreshRsi,
+                    onSaveMarkdown = onSaveRsiMarkdown,
+                    onTogglePin = onToggleRsiPin,
+                    onDeleteRule = onDeleteRsiRule,
+                    onRestoreSnapshot = onRestoreRsiSnapshot,
+                    onResetPlaybook = onResetRsiPlaybook,
+                    onReflectNow = onReflectRsiNow
+                )
+            }
+        }
+
+        if (selectedTab == 6) {
+            item {
+                IntelligenceHubSection(
+                    agentConfig = agentConfig,
+                    nodes = graphNodes,
+                    edges = graphEdges,
+                    drills = trainerDrills,
+                    snapshots = growthSnapshots,
+                    subAgentRuns = subAgentRuns,
+                    activeWorkers = activeSubAgents,
+                    trainerStatus = trainerStatus,
+                    onUpdateConfig = onUpdateConfig,
+                    onRunDrillNow = onRunTrainerDrill,
+                    onTogglePinNode = onToggleGraphNodePin,
+                    onDeleteNode = onDeleteGraphNode,
+                    onPruneWeakNodes = onPruneIntelligenceGraph,
+                    onExportGraph = onExportIntelligenceGraph,
+                    onResetIntelligenceDb = onResetIntelligenceDb
+                )
+            }
+        }
     }
 
     if (showAddSkillDialog) {
@@ -820,25 +949,43 @@ fun AgentStudioScreen(
         var mUrl by remember { mutableStateOf("https://") }
         var mAuth by remember { mutableStateOf("") }
         var mDesc by remember { mutableStateOf("") }
+        var mError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showAddMcpDialog = false },
             containerColor = tokens.surface,
             title = { Text("Add Remote HTTP MCP", fontFamily = tokens.codeFont, color = tokens.accent, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = mName, onValueChange = { mName = it }, label = { Text("Server Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = mUrl, onValueChange = { mUrl = it }, label = { Text("Streamable-HTTP URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = mName, onValueChange = { mName = it; mError = null }, label = { Text("Server Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = mUrl, onValueChange = { mUrl = it; mError = null }, label = { Text("Streamable-HTTP URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = mAuth, onValueChange = { mAuth = it }, label = { Text("Optional Authorization Header") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = mDesc, onValueChange = { mDesc = it }, label = { Text("Description") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    mError?.let { errText ->
+                        Text(errText, fontFamily = tokens.codeFont, fontSize = 11.sp, color = tokens.statusRed)
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        if (mName.isNotBlank() && mUrl.startsWith("http")) {
-                            onAddMcp(mName.trim(), mUrl.trim(), mAuth.trim(), mDesc.trim())
+                        val trimmedName = mName.trim()
+                        val trimmedUrl = mUrl.trim()
+                        val uri = runCatching { java.net.URI(trimmedUrl) }.getOrNull()
+                        val scheme = uri?.scheme?.lowercase().orEmpty()
+                        val host = uri?.host?.lowercase().orEmpty()
+                        val err = when {
+                            trimmedName.isBlank() -> "Enter a server name."
+                            host.isBlank() || (scheme != "https" && scheme != "http") -> "Enter a valid https:// (or localhost http://) URL."
+                            host == "169.254.169.254" || host == "metadata.google.internal" -> "Blocked cloud metadata address."
+                            scheme == "http" && host != "127.0.0.1" && host != "localhost" -> "Remote MCP servers must use https://."
+                            else -> null
+                        }
+                        if (err != null) {
+                            mError = err
+                        } else {
+                            onAddMcp(trimmedName, trimmedUrl, mAuth.trim(), mDesc.trim())
                             showAddMcpDialog = false
-                            onNotify("Added MCP server: $mName")
+                            onNotify("Added MCP server: $trimmedName")
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.background)

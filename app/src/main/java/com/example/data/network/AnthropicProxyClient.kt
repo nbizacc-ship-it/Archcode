@@ -86,6 +86,12 @@ class AnthropicProxyClient {
         apiKey: String = ""
     ): Flow<StreamChunkEvent> = callbackFlow {
         val cleanBase = baseUrl.trim().trimEnd('/')
+        if (!cleanBase.startsWith("http://") && !cleanBase.startsWith("https://")) {
+            trySend(StreamChunkEvent.Error("Invalid server URL: must start with http:// or https://"))
+            close()
+            awaitClose { }
+            return@callbackFlow
+        }
         val payload = JSONObject().apply {
             put("model", modelId)
             put("max_tokens", maxTokens)
@@ -101,17 +107,24 @@ class AnthropicProxyClient {
             put("messages", msgArray)
         }
 
-        val reqBuilder = Request.Builder()
-            .url("$cleanBase/v1/messages")
-            .addHeader("Content-Type", "application/json")
-            .addHeader("anthropic-version", "2023-06-01")
-            .post(payload.toString().toRequestBody("application/json".toMediaType()))
-
-        if (apiKey.isNotBlank()) {
-            reqBuilder.addHeader("x-api-key", apiKey)
+        val req = runCatching {
+            val reqBuilder = Request.Builder()
+                .url("$cleanBase/v1/messages")
+                .addHeader("Content-Type", "application/json")
+                .addHeader("anthropic-version", "2023-06-01")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            if (apiKey.isNotBlank()) {
+                reqBuilder.addHeader("x-api-key", apiKey)
+            }
+            reqBuilder.build()
+        }.getOrElse { err ->
+            trySend(StreamChunkEvent.Error("Invalid endpoint URL: ${err.message ?: "malformed URL"}"))
+            close()
+            awaitClose { }
+            return@callbackFlow
         }
 
-        val call: Call = client.newCall(reqBuilder.build())
+        val call: Call = client.newCall(req)
         val thread = Thread {
             try {
                 call.execute().use { resp ->

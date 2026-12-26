@@ -7,6 +7,7 @@ import com.example.data.local.DefaultRepoSeed
 import com.example.data.local.ProviderConfigEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -86,25 +87,7 @@ class RepoProviderSyncService(context: Context) {
         ensureSeeded()
         val existingMap = db.providerConfigDao().getAllOnce().associateBy { it.id }
         val baseProviders = DefaultRepoSeed.defaultProviders().map { seed ->
-            val saved = existingMap[seed.id]
-            val merged = if (saved != null) {
-                val cleanedSaved = filterRetiredModels(seed.id, saved.availableModelsCsv)
-                val migratedDefault = if (isRetiredModel(seed.id, saved.defaultModelId) || saved.defaultModelId.isBlank()) {
-                    seed.defaultModelId
-                } else {
-                    saved.defaultModelId
-                }
-                seed.copy(
-                    apiKey = saved.apiKey,
-                    isEnabled = saved.isEnabled,
-                    defaultModelId = migratedDefault,
-                    mappedTier = saved.mappedTier,
-                    availableModelsCsv = mergeModelCsv(seed.availableModelsCsv, cleanedSaved)
-                )
-            } else {
-                seed
-            }
-            applyBuildConfigSecrets(merged)
+            applyBuildConfigSecrets(mergeProviderWithSeed(seed, existingMap[seed.id]))
         }.toMutableList()
 
         var githubSynced = false
@@ -163,11 +146,7 @@ class RepoProviderSyncService(context: Context) {
                                 )
                                 baseProviders[idx] = current.copy(
                                     availableModelsCsv = merged,
-                                    defaultModelId = if (current.defaultModelId in merged.split(",")) {
-                                        current.defaultModelId
-                                    } else {
-                                        "openrouter/free"
-                                    }
+                                    defaultModelId = ensureValidDefaultModel(current.defaultModelId, merged, "openrouter/free")
                                 )
                             }
                         }
@@ -201,8 +180,10 @@ class RepoProviderSyncService(context: Context) {
                             }
                             if (ids.isNotEmpty()) {
                                 val current = baseProviders[idx]
+                                val merged = mergeModelCsv(ids.take(24).joinToString(","), current.availableModelsCsv, maxItems = 24)
                                 baseProviders[idx] = current.copy(
-                                    availableModelsCsv = mergeModelCsv(ids.take(24).joinToString(","), current.availableModelsCsv, maxItems = 24)
+                                    availableModelsCsv = merged,
+                                    defaultModelId = ensureValidDefaultModel(current.defaultModelId, merged, ids.first())
                                 )
                             }
                         }
@@ -239,13 +220,10 @@ class RepoProviderSyncService(context: Context) {
                                     id.contains("flash", ignoreCase = true)
                             }.distinct().take(24)
                             if (freeFirst.isNotEmpty()) {
+                                val merged = mergeModelCsv(freeFirst.joinToString(","), current.availableModelsCsv, maxItems = 24)
                                 baseProviders[zenIdx] = current.copy(
-                                    availableModelsCsv = mergeModelCsv(freeFirst.joinToString(","), current.availableModelsCsv, maxItems = 24),
-                                    defaultModelId = if (current.defaultModelId in freeFirst) {
-                                        current.defaultModelId
-                                    } else {
-                                        freeFirst.first()
-                                    }
+                                    availableModelsCsv = merged,
+                                    defaultModelId = ensureValidDefaultModel(current.defaultModelId, merged, freeFirst.first())
                                 )
                             }
                         }
@@ -264,6 +242,7 @@ class RepoProviderSyncService(context: Context) {
                 if (needsKey && (current.apiKey.isBlank() || current.apiKey == "zero-key")) return@runCatching
 
                 val url = current.baseUrl.trimEnd('/') + "/models"
+                if (!isValidHttpUrl(url)) return@runCatching
                 val reqBuilder = Request.Builder()
                     .url(url)
                     .addHeader("User-Agent", "ArchCode-Android")
@@ -309,8 +288,10 @@ class RepoProviderSyncService(context: Context) {
                             )
                         } else {
                             val limited = liveIds.take(28)
+                            val merged = mergeModelCsv(limited.joinToString(","), current.availableModelsCsv, maxItems = 30)
                             baseProviders[idx] = current.copy(
-                                availableModelsCsv = mergeModelCsv(limited.joinToString(","), current.availableModelsCsv, maxItems = 30)
+                                availableModelsCsv = merged,
+                                defaultModelId = ensureValidDefaultModel(current.defaultModelId, merged, limited.first())
                             )
                         }
                     }
@@ -444,6 +425,54 @@ class RepoProviderSyncService(context: Context) {
                 .distinct()
                 .take(maxItems.coerceAtLeast(1))
                 .joinToString(",")
+        }
+
+        internal fun isValidHttpUrl(url: String): Boolean {
+            val trimmed = url.trim()
+            val parsed = trimmed.toHttpUrlOrNull() ?: return false
+            return parsed.scheme == "http" || parsed.scheme == "https"
+        }
+
+        internal fun ensureValidDefaultModel(
+            preferredModelId: String,
+            mergedCsv: String,
+            fallbackModelId: String
+        ): String {
+            val available = mergedCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            val trimmedPreferred = preferredModelId.trim()
+            if (trimmedPreferred.isNotEmpty() && trimmedPreferred in available) {
+                return trimmedPreferred
+            }
+            val trimmedFallback = fallbackModelId.trim()
+            if (trimmedFallback.isNotEmpty() && trimmedFallback in available) {
+                return trimmedFallback
+            }
+            return available.firstOrNull() ?: trimmedFallback.ifEmpty { trimmedPreferred }
+        }
+
+        internal fun mergeProviderWithSeed(
+            seed: ProviderConfigEntity,
+            saved: ProviderConfigEntity?
+        ): ProviderConfigEntity {
+            if (saved == null) return seed
+            val cleanedSaved = filterRetiredModels(seed.id, saved.availableModelsCsv)
+            val mergedCsv = mergeModelCsv(seed.availableModelsCsv, cleanedSaved)
+            val candidateDefault = if (isRetiredModel(seed.id, saved.defaultModelId) || saved.defaultModelId.isBlank()) {
+                seed.defaultModelId
+            } else {
+                saved.defaultModelId
+            }
+            val preservedBaseUrl = saved.baseUrl.trim().takeIf { isValidHttpUrl(it) } ?: seed.baseUrl
+            return seed.copy(
+                name = saved.name.ifBlank { seed.name },
+                shortTag = saved.shortTag.ifBlank { seed.shortTag },
+                baseUrl = preservedBaseUrl,
+                apiKey = saved.apiKey,
+                isEnabled = saved.isEnabled,
+                defaultModelId = ensureValidDefaultModel(candidateDefault, mergedCsv, seed.defaultModelId),
+                mappedTier = saved.mappedTier,
+                availableModelsCsv = mergedCsv
+            )
         }
     }
 }

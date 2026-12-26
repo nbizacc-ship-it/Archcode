@@ -241,7 +241,7 @@ object ImeKeyboardController {
 
     suspend fun getKeyboardState(): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
-        if (svc == null) return@withContext err!!
+        if (svc == null) return@withContext err ?: """{"ok":false,"error":"Accessibility service is not bound."}"""
 
         val imeWin = findImeWindow(svc)
         val appRoot = appRootNode(svc)
@@ -290,7 +290,7 @@ object ImeKeyboardController {
 
     suspend fun tapKey(keyLabel: String): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
-        if (svc == null) return@withContext err!!
+        if (svc == null) return@withContext err ?: """{"ok":false,"error":"Accessibility service is not bound."}"""
         val imeWin = findImeWindow(svc)
             ?: return@withContext JSONObject()
                 .put("ok", false)
@@ -336,7 +336,7 @@ object ImeKeyboardController {
         customQuery: String = ""
     ): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
-        if (svc == null) return@withContext err!!
+        if (svc == null) return@withContext err ?: """{"ok":false,"error":"Accessibility service is not bound."}"""
 
         val appRoot = appRootNode(svc)
         val imeWin = findImeWindow(svc)
@@ -396,7 +396,9 @@ object ImeKeyboardController {
         }
 
         if (!sent && editableBefore != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            sent = editableBefore.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            sent = runCatching {
+                editableBefore.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            }.getOrDefault(false)
             if (sent) sendMethod = "ime_enter_action"
         }
 
@@ -438,7 +440,7 @@ object ImeKeyboardController {
         maxGboardKeyChars: Int = 140
     ): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
-        if (svc == null) return@withContext err!!
+        if (svc == null) return@withContext err ?: """{"ok":false,"error":"Accessibility service is not bound."}"""
 
         val appRoot = appRootNode(svc)
             ?: return@withContext JSONObject().put("ok", false).put("error", "No active app window found.").toString(2)
@@ -453,43 +455,54 @@ object ImeKeyboardController {
             put("error", "No editable input field found in the active app. Tap the message/search box first or pass target_hint.")
         }.toString(2)
 
-        // Instant fast path: atomic ACTION_SET_TEXT skips waiting up to 1.8s for IME popup and ~100ms/char taps
+        // Instant fast path: atomic ACTION_SET_TEXT with real verification (falls back to IME taps if silently ignored)
         if (!humanLike && !targetNode.isPassword) {
-            if (!targetNode.isFocused) {
-                targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            if (!runCatching { targetNode.isFocused }.getOrDefault(false)) {
+                runCatching { targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
             }
             val existing = if (clearFirst) {
                 ""
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && targetNode.isShowingHintText) {
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && runCatching { targetNode.isShowingHintText }.getOrDefault(false)) {
                 ""
             } else {
-                targetNode.text?.toString().orEmpty()
+                runCatching { targetNode.text?.toString().orEmpty() }.getOrDefault("")
             }
             val desired = existing + text
             val setArgs = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, desired)
             }
-            if (targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setArgs)) {
-                val sendCheckJson = if (autoSend) {
-                    delay(35)
-                    JSONObject(checkAndMaybeSend(autoTap = true))
+            val performed = runCatching { targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setArgs) }.getOrDefault(false)
+            if (performed) {
+                runCatching { targetNode.refresh() }
+                val landed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && runCatching { targetNode.isShowingHintText }.getOrDefault(false)) {
+                    ""
                 } else {
-                    JSONObject()
+                    runCatching { targetNode.text?.toString().orEmpty() }.getOrDefault("")
                 }
-                return@withContext JSONObject().apply {
-                    put("ok", true)
-                    put("typing_method", "instant_action_set_text")
-                    put("gboard_keys_tapped", 0)
-                    put("typed_length", text.length)
-                    put("verified_exact", true)
-                    put("actual_text_preview", desired.take(120))
-                    put("send_button_found", sendCheckJson.optBoolean("send_button_found", false))
-                    put("ime_action_available", sendCheckJson.optBoolean("ime_action_available", false))
-                    put("sent", sendCheckJson.optBoolean("sent", false))
-                    if (sendCheckJson.has("send_method")) put("send_method", sendCheckJson.optString("send_method"))
-                    if (sendCheckJson.has("send_target")) put("send_target", sendCheckJson.optString("send_target"))
-                    put("verified_field_cleared", sendCheckJson.optBoolean("verified_field_cleared", false))
-                }.toString(2)
+                val expectedNoNewline = desired.replace("\n", "")
+                val verified = desired.isEmpty() || landed == desired || landed.replace("\n", "") == expectedNoNewline
+                if (verified) {
+                    val sendCheckJson = if (autoSend) {
+                        delay(35)
+                        JSONObject(checkAndMaybeSend(autoTap = true))
+                    } else {
+                        JSONObject()
+                    }
+                    return@withContext JSONObject().apply {
+                        put("ok", true)
+                        put("typing_method", "instant_action_set_text")
+                        put("gboard_keys_tapped", 0)
+                        put("typed_length", text.length)
+                        put("verified_exact", true)
+                        put("actual_text_preview", landed.take(120))
+                        put("send_button_found", sendCheckJson.optBoolean("send_button_found", false))
+                        put("ime_action_available", sendCheckJson.optBoolean("ime_action_available", false))
+                        put("sent", sendCheckJson.optBoolean("sent", false))
+                        if (sendCheckJson.has("send_method")) put("send_method", sendCheckJson.optString("send_method"))
+                        if (sendCheckJson.has("send_target")) put("send_target", sendCheckJson.optString("send_target"))
+                        put("verified_field_cleared", sendCheckJson.optBoolean("verified_field_cleared", false))
+                    }.toString()
+                }
             }
         }
 
@@ -527,9 +540,10 @@ object ImeKeyboardController {
         var currentLayer = KeyboardLayer.LOWER
         var usedFallbackForRest = false
 
-        val canTapKeys = imeWin?.root != null &&
+        val imeRootForCheck = imeWin?.root
+        val canTapKeys = imeRootForCheck != null &&
             text.length <= maxGboardKeyChars &&
-            collectImeKeyNodes(imeWin.root!!).size >= 10
+            runCatching { collectImeKeyNodes(imeRootForCheck).size >= 10 }.getOrDefault(false)
 
         if (canTapKeys) {
             method = "ime_node_tap"

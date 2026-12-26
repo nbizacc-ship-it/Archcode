@@ -1,6 +1,7 @@
 package com.example.computeruse
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,21 +37,35 @@ class TerminalExecutionEngine(private val context: Context) {
         val command: String,
         val startedAtMs: Long,
         @Volatile var process: Process? = null,
+        @Volatile var outThread: Thread? = null,
+        @Volatile var errThread: Thread? = null,
         @Volatile var status: String = "running",
         @Volatile var exitCode: Int? = null,
         @Volatile var finishedAtMs: Long? = null,
-        val stdout: StringBuilder = StringBuilder(),
-        val stderr: StringBuilder = StringBuilder()
+        val stdout: StringBuffer = StringBuffer(),
+        val stderr: StringBuffer = StringBuffer()
     ) {
-        fun snapshot(): TerminalProcessInfo = TerminalProcessInfo(
-            processId = id,
-            command = command,
-            status = status,
-            exitCode = exitCode,
-            startedAtMs = startedAtMs,
-            finishedAtMs = finishedAtMs,
-            outputPreview = (stdout.toString() + if (stderr.isNotEmpty()) "\n[stderr]\n$stderr" else "").take(800)
-        )
+        fun snapshot(): TerminalProcessInfo {
+            val outText = stdout.toString()
+            val errText = stderr.toString()
+            return TerminalProcessInfo(
+                processId = id,
+                command = command,
+                status = status,
+                exitCode = exitCode,
+                startedAtMs = startedAtMs,
+                finishedAtMs = finishedAtMs,
+                outputPreview = (outText + if (errText.isNotEmpty()) "\n[stderr]\n$errText" else "").take(800)
+            )
+        }
+
+        fun terminateReadersAndProcess() {
+            runCatching { process?.destroyForcibly() }
+            runCatching { outThread?.interrupt() }
+            runCatching { errThread?.interrupt() }
+            runCatching { outThread?.join(250) }
+            runCatching { errThread?.join(250) }
+        }
     }
 
     fun probeCapabilities(): JSONObject {
@@ -95,65 +110,90 @@ class TerminalExecutionEngine(private val context: Context) {
             startedAtMs = System.currentTimeMillis()
         )
         runningProcesses[procId] = managed
+        pruneProcessHistory()
         publishActiveProcesses()
 
         val clampedMs = (timeoutSec.coerceIn(2, 90) * 1000L)
-        val completedWithinTimeout = withTimeoutOrNull(clampedMs) {
-            val pb = ProcessBuilder("/system/bin/sh", "-c", trimmed).apply {
-                directory(workDir)
-                environment()["HOME"] = workDir.absolutePath
-                environment()["PWD"] = workDir.absolutePath
+        val completedWithinTimeout = try {
+            withTimeoutOrNull(clampedMs) {
+                val pb = ProcessBuilder("/system/bin/sh", "-c", trimmed).apply {
+                    directory(workDir)
+                    environment()["HOME"] = workDir.absolutePath
+                    environment()["PWD"] = workDir.absolutePath
+                }
+                val proc = pb.start()
+                managed.process = proc
+
+                val outThread = Thread {
+                    runCatching {
+                        proc.inputStream.bufferedReader().use { r ->
+                            while (!Thread.currentThread().isInterrupted && managed.stdout.length < 16_000) {
+                                val line = r.readLine() ?: break
+                                managed.stdout.append(line).append('\n')
+                            }
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+                managed.outThread = outThread
+
+                val errThread = Thread {
+                    runCatching {
+                        proc.errorStream.bufferedReader().use { r ->
+                            while (!Thread.currentThread().isInterrupted && managed.stderr.length < 8_000) {
+                                val line = r.readLine() ?: break
+                                managed.stderr.append(line).append('\n')
+                            }
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+                managed.errThread = errThread
+
+                val code = proc.waitFor()
+                outThread.join(1000)
+                errThread.join(1000)
+                managed.exitCode = code
+                managed.status = if (code == 0) "completed" else "failed"
+                managed.finishedAtMs = System.currentTimeMillis()
+                true
             }
-            val proc = pb.start()
-            managed.process = proc
-
-            val outThread = Thread {
-                runCatching {
-                    proc.inputStream.bufferedReader().use { r ->
-                        var line: String?
-                        while (r.readLine().also { line = it } != null && managed.stdout.length < 16_000) {
-                            managed.stdout.appendLine(line)
-                        }
-                    }
-                }
-            }.apply { start() }
-
-            val errThread = Thread {
-                runCatching {
-                    proc.errorStream.bufferedReader().use { r ->
-                        var line: String?
-                        while (r.readLine().also { line = it } != null && managed.stderr.length < 8_000) {
-                            managed.stderr.appendLine(line)
-                        }
-                    }
-                }
-            }.apply { start() }
-
-            val code = proc.waitFor()
-            outThread.join(1000)
-            errThread.join(1000)
-            managed.exitCode = code
-            managed.status = if (code == 0) "completed" else "failed"
+        } catch (ce: CancellationException) {
+            managed.terminateReadersAndProcess()
+            if (managed.status == "running") {
+                managed.status = "stopped"
+                managed.finishedAtMs = System.currentTimeMillis()
+            }
+            pruneProcessHistory()
+            publishActiveProcesses()
+            throw ce
+        } catch (ex: Exception) {
+            managed.terminateReadersAndProcess()
+            managed.stderr.append(ex.message ?: ex.javaClass.simpleName).append('\n')
+            managed.status = "failed"
             managed.finishedAtMs = System.currentTimeMillis()
             true
         }
 
         if (completedWithinTimeout == null) {
-            runCatching { managed.process?.destroyForcibly() }
-            managed.status = "timed_out"
-            managed.finishedAtMs = System.currentTimeMillis()
+            managed.terminateReadersAndProcess()
+            if (managed.status == "running") {
+                managed.status = "timed_out"
+                managed.finishedAtMs = System.currentTimeMillis()
+            }
         }
+        pruneProcessHistory()
         publishActiveProcesses()
 
+        val outStr = managed.stdout.toString().trimEnd().take(8000)
+        val errStr = managed.stderr.toString().trimEnd().take(4000)
         JSONObject().apply {
             put("ok", managed.status == "completed")
             put("process_id", procId)
             put("status", managed.status)
             put("exit_code", managed.exitCode ?: -1)
             put("working_directory", workDir.absolutePath)
-            put("stdout", managed.stdout.toString().trimEnd().take(8000))
-            if (managed.stderr.isNotEmpty()) {
-                put("stderr", managed.stderr.toString().trimEnd().take(4000))
+            put("stdout", outStr)
+            if (errStr.isNotEmpty()) {
+                put("stderr", errStr)
             }
         }.toString(2)
     }
@@ -216,6 +256,14 @@ class TerminalExecutionEngine(private val context: Context) {
         return count
     }
 
+    private fun pruneProcessHistory(maxEntries: Int = MAX_HISTORY_ENTRIES) {
+        val keysToDrop = selectKeysToPrune(
+            entries = runningProcesses.values.map { ProcessHistoryEntry(it.id, it.status, it.startedAtMs) },
+            maxEntries = maxEntries
+        )
+        keysToDrop.forEach { runningProcesses.remove(it) }
+    }
+
     private fun publishActiveProcesses() {
         _processesFlow.value = runningProcesses.values
             .sortedByDescending { it.startedAtMs }
@@ -224,21 +272,36 @@ class TerminalExecutionEngine(private val context: Context) {
     }
 
     companion object {
+        internal const val MAX_HISTORY_ENTRIES = 32
         private val _processesFlow = MutableStateFlow<List<TerminalProcessInfo>>(emptyList())
         val processesFlow: StateFlow<List<TerminalProcessInfo>> = _processesFlow.asStateFlow()
+
+        internal data class ProcessHistoryEntry(val id: String, val status: String, val startedAtMs: Long)
+
+        internal fun selectKeysToPrune(entries: List<ProcessHistoryEntry>, maxEntries: Int = MAX_HISTORY_ENTRIES): List<String> {
+            val overflow = entries.size - maxEntries.coerceAtLeast(1)
+            if (overflow <= 0) return emptyList()
+            return entries
+                .filter { it.status != "running" }
+                .sortedBy { it.startedAtMs }
+                .take(overflow)
+                .map { it.id }
+        }
 
         private val BLOCKED_PATTERNS = listOf(
             Regex("""\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+/"""),
             Regex("""\brm\s+-[a-z]*f[a-z]*r[a-z]*\s+/"""),
+            Regex("""\brm\s+(?:-[a-z]+\s+)*-[a-z]*r[a-z]*\s+(?:-[a-z]+\s+)*-[a-z]*f[a-z]*\s+/"""),
+            Regex("""\brm\s+(?:-[a-z]+\s+)*-[a-z]*f[a-z]*\s+(?:-[a-z]+\s+)*-[a-z]*r[a-z]*\s+/"""),
             Regex("""(/system/(x)?bin/)?\bsu\b"""),
             Regex("""\bmkfs\b"""),
             Regex("""\bdd\s+.*of=/dev/"""),
             Regex(""">(\s*)/dev/block"""),
             Regex("""\breboot\b|\bshutdown\b"""),
-            Regex("""\b(curl|wget)\b[^|]*\|\s*(sh|bash)\b"""),
+            Regex("""\b(curl|wget)\b[^|]*\|\s*(?:/[a-z0-9_/-]*/)?(sh|bash)\b"""),
             Regex("""\bpm\s+uninstall\b"""),
             Regex("""\bsetprop\b"""),
-            Regex("""\bchmod\s+777\s+/"""),
+            Regex("""\bchmod\s+(?:-[a-z]+\s+)*777\s+/"""),
             Regex(""":\(\)\s*\{""")
         )
 

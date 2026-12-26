@@ -654,6 +654,19 @@ object ComputerUseToolRegistry {
             ),
             riskLevel = ToolRiskLevel.UI_ACTION,
             permissionReq = ToolPermissionReq.ACCESSIBILITY
+        ),
+        RegisteredToolSpec(
+            canonicalName = "agent.spawn_subagents",
+            wireName = "agent_spawn_subagents",
+            category = "Orchestration",
+            description = "Spawns up to 3 parallel safe worker sub-agents (roles: researcher, inspector, analyst, verifier) for read-only device/UI checks, web/GitHub research, or file analysis. Returns consolidated summaries so the main agent keeps the big picture.",
+            params = listOf(
+                ToolParamSpec("workers", "string", "JSON array of 1-3 objects: [{\"role\":\"researcher|inspector|analyst|verifier\",\"goal\":\"focused sub-task\",\"tools\":[\"web.search\"]}]", required = true)
+            ),
+            riskLevel = ToolRiskLevel.SAFE_READ,
+            permissionReq = ToolPermissionReq.NONE,
+            timeoutMs = 35_000L,
+            aliases = listOf("spawn_subagents", "delegate_subagents")
         )
     )
 

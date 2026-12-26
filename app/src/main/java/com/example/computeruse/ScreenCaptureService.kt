@@ -61,8 +61,12 @@ class ScreenCaptureService : Service() {
 
         startForegroundSafely()
 
-        val projMgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val projection = projMgr.getMediaProjection(resultCode, resultData)
+        val projMgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+        val projection = runCatching { projMgr?.getMediaProjection(resultCode, resultData) }.getOrElse { err ->
+            ScreenCaptureManager.onCaptureError("MediaProjection denied (${err.javaClass.simpleName}): ${err.message.orEmpty()}")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (projection == null) {
             ScreenCaptureManager.onCaptureError("Failed to obtain MediaProjection session.")
             stopSelf()
@@ -71,50 +75,70 @@ class ScreenCaptureService : Service() {
 
         cleanupSession()
         mediaProjection = projection
-        projection.registerCallback(projectionCallback, mainHandler)
-
-        val (width, height, density) = computeCaptureDimensions()
-        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-        imageReader = reader
-        virtualDisplay = projection.createVirtualDisplay(
-            "ArchCodeScreenCapture",
-            width,
-            height,
-            density,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            reader.surface,
-            null,
-            mainHandler
-        )
-        ScreenCaptureManager.attachSession(reader, projection)
+        val createdOk = runCatching {
+            projection.registerCallback(projectionCallback, mainHandler)
+            val (width, height, density) = computeCaptureDimensions()
+            val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+            imageReader = reader
+            virtualDisplay = projection.createVirtualDisplay(
+                "ArchCodeScreenCapture",
+                width,
+                height,
+                density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface,
+                null,
+                mainHandler
+            )
+            ScreenCaptureManager.attachSession(reader, projection)
+        }.onFailure { err ->
+            cleanupSession()
+            ScreenCaptureManager.onCaptureError("Screen capture start failed (${err.javaClass.simpleName}): ${err.message.orEmpty()}")
+            stopSelf()
+        }.isSuccess
+        if (!createdOk) return START_NOT_STICKY
         return START_NOT_STICKY
     }
 
     private fun computeCaptureDimensions(): Triple<Int, Int, Int> {
-        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
         val dm = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        wm.defaultDisplay.getRealMetrics(dm)
-        val rawW = dm.widthPixels.coerceAtLeast(360)
-        val rawH = dm.heightPixels.coerceAtLeast(640)
-        val maxSide = maxOf(rawW, rawH)
-        val scale = if (maxSide > 1080) 1080f / maxSide.toFloat() else 1f
-        val w = (rawW * scale).toInt().coerceAtLeast(360)
-        val h = (rawH * scale).toInt().coerceAtLeast(640)
-        return Triple(w, h, dm.densityDpi.coerceAtLeast(160))
+        val rawW: Int
+        val rawH: Int
+        val density: Int
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+            val bounds = wm.currentWindowMetrics.bounds
+            rawW = bounds.width().coerceAtLeast(1)
+            rawH = bounds.height().coerceAtLeast(1)
+            density = resources.displayMetrics.densityDpi.coerceAtLeast(160)
+        } else if (wm != null) {
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            rawW = dm.widthPixels.coerceAtLeast(1)
+            rawH = dm.heightPixels.coerceAtLeast(1)
+            density = dm.densityDpi.coerceAtLeast(160)
+        } else {
+            rawW = resources.displayMetrics.widthPixels.coerceAtLeast(1)
+            rawH = resources.displayMetrics.heightPixels.coerceAtLeast(1)
+            density = resources.displayMetrics.densityDpi.coerceAtLeast(160)
+        }
+        val (w, h) = computeScaledDimensions(rawW, rawH, maxDimension = 1080)
+        return Triple(w, h, density)
     }
 
     private fun startForegroundSafely() {
         createNotificationChannel()
         val notif = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notif,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notif)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notif)
+            }
         }
     }
 
@@ -180,6 +204,21 @@ class ScreenCaptureService : Service() {
             } else {
                 context.startService(intent)
             }
+        }
+
+        internal fun computeScaledDimensions(
+            rawWidth: Int,
+            rawHeight: Int,
+            maxDimension: Int = 1080
+        ): Pair<Int, Int> {
+            val safeW = rawWidth.coerceAtLeast(1)
+            val safeH = rawHeight.coerceAtLeast(1)
+            val maxSide = maxOf(safeW, safeH)
+            val cap = maxDimension.coerceAtLeast(1)
+            val scale = if (maxSide > cap) cap.toFloat() / maxSide.toFloat() else 1f
+            val w = (safeW * scale).toInt().coerceAtLeast(1)
+            val h = (safeH * scale).toInt().coerceAtLeast(1)
+            return w to h
         }
 
         fun stop(context: Context) {

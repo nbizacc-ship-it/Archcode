@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import kotlin.math.abs
 
 data class ScreenCaptureState(
@@ -139,8 +140,16 @@ object ScreenCaptureManager {
         pruneOldCaptures(capturesDir)
         val fileName = "screen_${System.currentTimeMillis()}.png"
         val outFile = File(capturesDir, fileName)
-        FileOutputStream(outFile).use { fos ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 90, fos)
+        val saved = runCatching {
+            FileOutputStream(outFile).use { fos ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 90, fos)
+            }
+        }.getOrDefault(false)
+        if (!saved) {
+            return@withContext JSONObject().apply {
+                put("ok", false)
+                put("error", "Failed to save captured screenshot to app storage.")
+            }.toString(2)
         }
 
         val previewUrl = "http://127.0.0.1:$port/preview/.captures/$fileName"
@@ -185,10 +194,10 @@ object ScreenCaptureManager {
             put("height", bitmap.height)
             put("real_screen_width", realW)
             put("real_screen_height", realH)
-            put("scale_to_screen_x", "%.3f".format(scaleX).toDouble())
-            put("scale_to_screen_y", "%.3f".format(scaleY).toDouble())
+            put("scale_to_screen_x", String.format(Locale.US, "%.3f", scaleX).toDoubleOrNull() ?: 1.0)
+            put("scale_to_screen_y", String.format(Locale.US, "%.3f", scaleY).toDoubleOrNull() ?: 1.0)
             put("tap_coord_note", "ui.tap expects real_screen pixels (multiply screenshot coordinates by scale_to_screen_x/y), or prefer ui.tap with text/view_id from ui.get_hierarchy.")
-            put("diff_percent", "%.2f".format(diffPct).toDouble())
+            put("diff_percent", String.format(Locale.US, "%.2f", diffPct).toDoubleOrNull() ?: 0.0)
             put("screen_changed", diffPct >= 1.5)
             put("timestamp_ms", now)
         }.toString(2)

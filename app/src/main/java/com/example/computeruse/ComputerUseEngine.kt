@@ -5,6 +5,14 @@ import android.graphics.Bitmap
 import com.example.agent.AgentConfig
 import com.example.agent.AgentToolCall
 import com.example.agent.AgentToolExecutor
+import com.example.agent.rsi.RsiExecutionTrace
+import com.example.agent.rsi.RsiPlaybookEngine
+import com.example.agent.rsi.RsiReflector
+import com.example.agent.rsi.RsiRepository
+import com.example.agent.intelligence.IntelligenceRepository
+import com.example.agent.intelligence.ReasoningGraphEngine
+import com.example.agent.subagent.SubAgentOrchestrator
+import com.example.agent.trainer.OnlineTrainerScheduler
 import com.example.data.local.AgentTaskEntity
 import com.example.data.local.AppDatabase
 import com.example.data.local.ProviderConfigEntity
@@ -43,7 +51,12 @@ class ComputerUseEngine(
     private val db = AppDatabase.getInstance(appContext)
     private val sandboxGemini = SandboxGeminiProvider(appContext)
     private val auditIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val rsiRepo = RsiRepository.getInstance(appContext)
+    private val rsiReflector = RsiReflector(appContext)
+    private val intelRepo = IntelligenceRepository.getInstance(appContext)
+    private val trainerScheduler = OnlineTrainerScheduler.getInstance(appContext)
     val toolExecutor = AgentToolExecutor(appContext, port)
+    private val subAgentOrchestrator = SubAgentOrchestrator(appContext, toolExecutor)
 
     private val upstreamClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -106,10 +119,76 @@ class ComputerUseEngine(
         val openAiTools = ComputerUseToolRegistry.toOpenAiToolsArray(activeSpecs)
         val compactSpecs = activeSpecs.filter { it.canonicalName in GOOGLE_COMPACT_CORE_TOOLS }.ifEmpty { activeSpecs.take(12) }
         val compactOpenAiTools = ComputerUseToolRegistry.toOpenAiToolsArray(compactSpecs)
-        val augmentedSystemXml = toolExecutor.buildAgentSystemPrompt(baseSystemPrompt, agentConfig, nativeToolsMode = false)
-        val augmentedSystemNative = toolExecutor.buildAgentSystemPrompt(baseSystemPrompt, agentConfig, nativeToolsMode = true)
-        val compactSystemNative = toolExecutor.buildAgentSystemPrompt(baseSystemPrompt, agentConfig, nativeToolsMode = true, compactMode = true)
-        val compactSystemXml = toolExecutor.buildAgentSystemPrompt(baseSystemPrompt, agentConfig, nativeToolsMode = false, compactMode = true)
+
+        // Preempt any running background training drill so user tasks always have instant priority
+        trainerScheduler.preemptActiveDrill()
+
+        // Pre-run sync gate: briefly wait for any trailing reflection so sequential tasks inherit fresh lessons
+        val rsiTokenCap = agentConfig.rsiTokenCap.coerceIn(200, 1600)
+        val activePkgAtStart = runCatching { ArchCodeAccessibilityService.runtimeState.value.activePackage }.getOrDefault("")
+        val rsiFullSlice = if (agentConfig.rsiEnabled) {
+            RsiReflector.awaitPendingReflection(1500L)
+            runCatching {
+                rsiRepo.getPromptSlice(
+                    goal = goal,
+                    activePackage = activePkgAtStart,
+                    maxTokens = rsiTokenCap
+                )
+            }.getOrDefault("")
+        } else {
+            ""
+        }
+        val rsiCompactSlice = if (agentConfig.rsiEnabled) {
+            runCatching {
+                rsiRepo.getPromptSlice(
+                    goal = goal,
+                    activePackage = activePkgAtStart,
+                    maxTokens = minOf(rsiTokenCap, RsiPlaybookEngine.COMPACT_SLICE_TOKEN_CAP)
+                )
+            }.getOrDefault("")
+        } else {
+            ""
+        }
+
+        val graphFullSlice = if (agentConfig.graphInjectionEnabled) {
+            runCatching {
+                intelRepo.getPromptHintsSlice(
+                    goal = goal,
+                    activePackage = activePkgAtStart,
+                    maxTokens = ReasoningGraphEngine.DEFAULT_GRAPH_PROMPT_TOKENS
+                )
+            }.getOrDefault("")
+        } else {
+            ""
+        }
+        val graphCompactSlice = if (agentConfig.graphInjectionEnabled) {
+            runCatching {
+                intelRepo.getPromptHintsSlice(
+                    goal = goal,
+                    activePackage = activePkgAtStart,
+                    maxTokens = 150
+                )
+            }.getOrDefault("")
+        } else {
+            ""
+        }
+
+        val augmentedSystemXml = toolExecutor.buildAgentSystemPrompt(
+            baseSystemPrompt, agentConfig, nativeToolsMode = false,
+            rsiPromptSlice = rsiFullSlice, graphHintsSlice = graphFullSlice
+        )
+        val augmentedSystemNative = toolExecutor.buildAgentSystemPrompt(
+            baseSystemPrompt, agentConfig, nativeToolsMode = true,
+            rsiPromptSlice = rsiFullSlice, graphHintsSlice = graphFullSlice
+        )
+        val compactSystemNative = toolExecutor.buildAgentSystemPrompt(
+            baseSystemPrompt, agentConfig, nativeToolsMode = true, compactMode = true,
+            rsiPromptSlice = rsiCompactSlice, graphHintsSlice = graphCompactSlice
+        )
+        val compactSystemXml = toolExecutor.buildAgentSystemPrompt(
+            baseSystemPrompt, agentConfig, nativeToolsMode = false, compactMode = true,
+            rsiPromptSlice = rsiCompactSlice, graphHintsSlice = graphCompactSlice
+        )
         val maxSteps = agentConfig.maxToolSteps.coerceIn(1, 16)
 
         val plainTurns = initialTurns.toMutableList()
@@ -117,11 +196,53 @@ class ComputerUseEngine(
             initialTurns.map { OpenAiHistoryItem.Plain(it.role, it.content) }.toMutableList()
 
         val executedSummaries = mutableListOf<String>()
+        val toolErrors = mutableListOf<String>()
+        val observedPackages = mutableSetOf<String>()
+        if (activePkgAtStart.isNotBlank()) observedPackages.add(activePkgAtStart)
+        var retryCount = 0
+        var usedDelegation = false
         val traceBuilder = StringBuilder()
+        val consecutiveFailureCounts = mutableMapOf<String, Int>()
         var totalIn = 0
         var totalOut = 0
         var lastProviderLabel = "${provider.shortTag}/$targetModel"
         var attachFreshScreenshot = false
+
+        fun emitRsiReflection(status: String, finalSummary: String) {
+            val succeeded = status == "COMPLETED" || status == "MAX_STEPS_COMPLETED" || status == "PARTIAL_RATE_LIMITED"
+            val inferredDomains = ReasoningGraphEngine.inferDomains(goal.lowercase(), activePkgAtStart)
+            auditIoScope.launch {
+                runCatching {
+                    intelRepo.recordLiveTaskOutcome(
+                        goal = goal,
+                        succeeded = succeeded,
+                        domains = inferredDomains,
+                        hadErrors = toolErrors.isNotEmpty(),
+                        usedDelegation = usedDelegation
+                    )
+                }
+            }
+            val trace = RsiExecutionTrace(
+                goal = goal,
+                outcomeStatus = status,
+                toolsSummary = executedSummaries.takeLast(14),
+                errors = toolErrors.takeLast(8),
+                retries = retryCount,
+                foregroundPackages = observedPackages.toList(),
+                finalSummary = finalSummary.take(300)
+            )
+            if (agentConfig.rsiEnabled && agentConfig.rsiAutoReflect) {
+                rsiReflector.scheduleReflection(
+                    trace = trace,
+                    provider = provider,
+                    targetModel = targetModel,
+                    allProviders = allProviders,
+                    tokenCap = rsiTokenCap
+                )
+            } else if (agentConfig.rsiEnabled) {
+                auditIoScope.launch { rsiRepo.recordLastTrace(trace) }
+            }
+        }
 
         if (taskId != null) {
             upsertTaskEntityAsync(
@@ -153,25 +274,28 @@ class ComputerUseEngine(
                 }
                 attachFreshScreenshot = false
 
-                val turnResult = invokeModelTurnWithFailover(
-                    primaryProvider = provider,
-                    primaryModel = targetModel,
-                    allProviders = allProviders,
-                    xmlSystemPrompt = augmentedSystemXml,
-                    nativeSystemPrompt = augmentedSystemNative,
-                    compactNativeSystemPrompt = compactSystemNative,
-                    compactXmlSystemPrompt = compactSystemXml,
-                    plainTurns = plainTurns,
-                    openAiHistory = openAiHistory,
-                    activeSpecs = activeSpecs,
-                    openAiTools = openAiTools,
-                    compactOpenAiTools = compactOpenAiTools,
-                    maxTokens = maxTokens,
-                    temperature = temperature,
-                    attachedScreenshot = screenshotBmp,
-                    allowFailover = true
-                )
-                screenshotBmp?.recycle()
+                val turnResult = try {
+                    invokeModelTurnWithFailover(
+                        primaryProvider = provider,
+                        primaryModel = targetModel,
+                        allProviders = allProviders,
+                        xmlSystemPrompt = augmentedSystemXml,
+                        nativeSystemPrompt = augmentedSystemNative,
+                        compactNativeSystemPrompt = compactSystemNative,
+                        compactXmlSystemPrompt = compactSystemXml,
+                        plainTurns = plainTurns,
+                        openAiHistory = openAiHistory,
+                        activeSpecs = activeSpecs,
+                        openAiTools = openAiTools,
+                        compactOpenAiTools = compactOpenAiTools,
+                        maxTokens = maxTokens,
+                        temperature = temperature,
+                        attachedScreenshot = screenshotBmp,
+                        allowFailover = true
+                    )
+                } finally {
+                    screenshotBmp?.let { if (!it.isRecycled) it.recycle() }
+                }
 
                 if (turnResult.httpStatus != 200 && turnResult.text == null && turnResult.toolCalls.isEmpty()) {
                     val errMsg = turnResult.errorMessage ?: "Agent request failed (HTTP ${turnResult.httpStatus})"
@@ -182,11 +306,14 @@ class ComputerUseEngine(
                         if (taskId != null) {
                             upsertTaskEntity(taskId, goal, "COMPLETED", lastProviderLabel, "Completed tools (upstream follow-up rate-limited)", "Done", step, maxSteps, finalReport = combined)
                         }
+                        emitRsiReflection("PARTIAL_RATE_LIMITED", combined)
                         return LoopOutcome.Completed(combined, totalIn, totalOut, lastProviderLabel)
                     }
+                    toolErrors.add(errMsg.take(160))
                     if (taskId != null) {
                         upsertTaskEntity(taskId, goal, "FAILED", lastProviderLabel, "Model turn failed", errMsg.take(120), step, maxSteps, finalReport = errMsg)
                     }
+                    emitRsiReflection("FAILED", errMsg)
                     return LoopOutcome.Error(turnResult.httpStatus, errMsg)
                 }
 
@@ -222,6 +349,7 @@ class ComputerUseEngine(
                             finalReport = combined
                         )
                     }
+                    emitRsiReflection("COMPLETED", cleaned)
                     return LoopOutcome.Completed(combined, totalIn, totalOut, lastProviderLabel)
                 }
 
@@ -265,12 +393,52 @@ class ComputerUseEngine(
                     traceBuilder.append(startNotice)
                     callbacks.onTextDelta(startNotice)
 
-                    val toolOutput = toolExecutor.executeToolCall(call, agentConfig, taskId = taskId, stepIndex = step)
-                    val parsedOut = runCatching { JSONObject(toolOutput) }.getOrNull()
+                    val rawToolOutput = if (canonical == "agent.spawn_subagents") {
+                        usedDelegation = true
+                        val parsedArgs = AgentToolExecutor.parseArgsJsonObject(call.argsJson) ?: JSONObject()
+                        val specs = SubAgentOrchestrator.parseWorkerSpecs(parsedArgs)
+                        if (!agentConfig.subAgentsEnabled) {
+                            JSONObject().put("ok", false).put("error", "Sub-agent delegation is disabled in Control Hub settings.").toString()
+                        } else if (specs.isEmpty()) {
+                            JSONObject().put("ok", false).put("error", "Provide 1-3 valid worker objects in 'workers' array.").toString()
+                        } else {
+                            val workerResults = subAgentOrchestrator.spawnBatch(
+                                parentTaskId = taskId,
+                                specs = specs,
+                                agentConfig = agentConfig,
+                                provider = provider,
+                                targetModel = targetModel,
+                                allProviders = allProviders,
+                                currentDepth = 0
+                            )
+                            SubAgentOrchestrator.formatResultsJson(workerResults)
+                        }
+                    } else {
+                        toolExecutor.executeToolCall(call, agentConfig, taskId = taskId, stepIndex = step)
+                    }
+                    val parsedOut = runCatching { JSONObject(rawToolOutput) }.getOrNull()
                     val isErr = if (parsedOut != null && parsedOut.has("ok")) {
                         !parsedOut.optBoolean("ok", true)
                     } else {
-                        toolOutput.startsWith("Error:")
+                        rawToolOutput.startsWith("Error:")
+                    }
+
+                    val sig = "$canonical:${call.argsJson.trim().take(120)}"
+                    val toolOutput = if (isErr) {
+                        val failCount = (consecutiveFailureCounts[sig] ?: 0) + 1
+                        consecutiveFailureCounts[sig] = failCount
+                        if (failCount >= 2) retryCount++
+                        if (failCount >= 2 && parsedOut != null && !parsedOut.has("hint")) {
+                            parsedOut.put(
+                                "hint",
+                                "This exact action failed $failCount times. Refresh with ui.get_hierarchy, scroll to reveal the target, or use a different element/approach."
+                            ).toString()
+                        } else {
+                            rawToolOutput
+                        }
+                    } else {
+                        consecutiveFailureCounts.remove(sig)
+                        rawToolOutput
                     }
 
                     val previewUrl = parsedOut?.optString("preview_url").orEmpty()
@@ -284,6 +452,11 @@ class ComputerUseEngine(
                         }
                     }
                     executedSummaries.add("$canonical: $shortSummary")
+                    if (isErr) {
+                        toolErrors.add("$canonical failed: $shortSummary")
+                    }
+                    runCatching { ArchCodeAccessibilityService.runtimeState.value.activePackage }
+                        .getOrNull()?.takeIf { it.isNotBlank() }?.let { observedPackages.add(it) }
                     callbacks.onToolFinished(step, call.copy(name = canonical), toolOutput, isErr)
 
                     val doneNotice = "${if (isErr) "✗" else "✓"} $shortSummary\n\n"
@@ -335,12 +508,21 @@ class ComputerUseEngine(
             if (taskId != null) {
                 upsertTaskEntity(taskId, goal, "COMPLETED", lastProviderLabel, "Completed max steps", "Done", maxSteps, maxSteps, finalReport = combined)
             }
+            emitRsiReflection("MAX_STEPS_COMPLETED", fallbackFinal)
             return LoopOutcome.Completed(combined, totalIn, totalOut, lastProviderLabel)
         } catch (e: kotlinx.coroutines.CancellationException) {
             if (taskId != null) {
                 upsertTaskEntity(taskId, goal, "STOPPED", lastProviderLabel, "Task cancelled", "Stopped", 0, maxSteps)
             }
             return LoopOutcome.Stopped(traceBuilder.toString(), totalIn, totalOut, lastProviderLabel)
+        } catch (e: Exception) {
+            val errMsg = "Agent loop error (${e.javaClass.simpleName}): ${e.message ?: "unexpected failure"}"
+            toolErrors.add(errMsg.take(160))
+            if (taskId != null) {
+                upsertTaskEntity(taskId, goal, "FAILED", lastProviderLabel, "Unexpected error", errMsg.take(120), 0, maxSteps, finalReport = errMsg)
+            }
+            emitRsiReflection("FAILED", errMsg)
+            return LoopOutcome.Error(500, errMsg)
         }
     }
 
@@ -394,12 +576,17 @@ class ComputerUseEngine(
             if (res.httpStatus == 200) return res
             lastError = res
 
+            val errLower = res.errorMessage.orEmpty().lowercase()
             val retryable = candProvider.apiFormat == "FIREBASE_AI" ||
                 res.httpStatus == 402 ||
+                res.httpStatus == 408 ||
                 res.httpStatus == 413 ||
                 res.httpStatus == 429 ||
                 res.httpStatus >= 500 ||
-                isPromptTooLongMessage(res.errorMessage.orEmpty())
+                "timeout" in errLower ||
+                "reset" in errLower ||
+                "non-json" in errLower ||
+                isPromptTooLongMessage(errLower)
             if (!allowFailover || !retryable) {
                 return res
             }
@@ -678,7 +865,13 @@ class ComputerUseEngine(
                 )
             }
 
-            val obj = JSONObject(raw)
+            val obj = runCatching { JSONObject(raw) }.getOrNull()
+                ?: return@withContext SingleTurnResult(
+                    httpStatus = 502,
+                    text = null,
+                    errorMessage = "${provider.name} returned a non-JSON response.",
+                    providerLabel = "${provider.shortTag}/$targetModel"
+                )
             val msgObj = obj.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
             val rawContent = if (msgObj == null || msgObj.isNull("content")) "" else msgObj.optString("content", "")
             val parsedCalls = AgentToolExecutor.parseOpenAiToolCalls(msgObj)
@@ -794,7 +987,7 @@ class ComputerUseEngine(
             "device.get_info", "device.get_screen_state", "device.list_apps", "device.launch_app",
             "device.get_screen", "ui.get_hierarchy", "ui.tap", "ui.type_gboard", "ui.check_send",
             "ui.type_text", "ui.scroll", "files.list", "files.read", "files.write",
-            "web.search", "browser.get_page_content"
+            "web.search", "browser.get_page_content", "agent.spawn_subagents"
         )
 
         fun isPromptTooLongMessage(raw: String): Boolean {

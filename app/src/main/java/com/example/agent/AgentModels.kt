@@ -59,5 +59,14 @@ data class AgentConfig(
     val maxToolSteps: Int = 8,
     val systemInstructions: String = AgentSkillsCatalog.DEFAULT_SYSTEM_INSTRUCTIONS,
     val skills: List<AgentSkill> = AgentSkillsCatalog.defaultSkills(),
-    val mcpServers: List<McpServerConfig> = AgentSkillsCatalog.defaultMcpServers()
+    val mcpServers: List<McpServerConfig> = AgentSkillsCatalog.defaultMcpServers(),
+    val rsiEnabled: Boolean = true,
+    val rsiTokenCap: Int = 600,
+    val rsiAutoReflect: Boolean = true,
+    val rsiShowStatusBadges: Boolean = true,
+    val subAgentsEnabled: Boolean = true,
+    val trainerEnabled: Boolean = true,
+    val trainerIntervalMinutes: Int = 10,
+    val trainerMaxDailyDrills: Int = 48,
+    val graphInjectionEnabled: Boolean = true
 )

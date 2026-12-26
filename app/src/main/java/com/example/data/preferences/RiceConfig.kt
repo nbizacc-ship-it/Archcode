@@ -286,9 +286,9 @@ data class RiceConfig(
                 isLightMode = dto.isLightMode,
                 uiFontId = dto.uiFontId,
                 codeFontId = dto.codeFontId,
-                fontScale = dto.fontScale.coerceIn(0.85f, 1.25f),
-                cornerRadiusDp = dto.cornerRadiusDp.coerceIn(0f, 22f),
-                borderWidthDp = dto.borderWidthDp.coerceIn(0f, 2.5f),
+                fontScale = sanitizeFloat(dto.fontScale, current.fontScale, 0.85f, 1.25f),
+                cornerRadiusDp = sanitizeFloat(dto.cornerRadiusDp, current.cornerRadiusDp, 0f, 22f),
+                borderWidthDp = sanitizeFloat(dto.borderWidthDp, current.borderWidthDp, 0f, 2.5f),
                 densityId = dto.densityId,
                 messageStyleId = dto.messageStyleId,
                 navStyleId = dto.navStyleId,
@@ -299,6 +299,11 @@ data class RiceConfig(
             )
         }
 
+        internal fun sanitizeFloat(candidate: Float, fallback: Float, min: Float, max: Float): Float {
+            val safe = if (candidate.isFinite()) candidate else fallback
+            return safe.coerceIn(min, max)
+        }
+
         fun sanitizeHex(candidate: String, fallback: String): String {
             val cleaned = candidate.trim().let { if (it.startsWith("#")) it else "#$it" }
             return if (Regex("^#[0-9A-Fa-f]{6}$").matches(cleaned)) cleaned.uppercase() else fallback
@@ -306,11 +311,14 @@ data class RiceConfig(
     }
 }
 
+private val HEX_6_REGEX = Regex("^[0-9A-Fa-f]{6}$")
+private val HEX_8_REGEX = Regex("^[0-9A-Fa-f]{8}$")
+
 fun parseHexColor(hex: String, fallback: Color = Color(0xFF89B4FA)): Color {
-    return try {
-        val cleaned = hex.removePrefix("#")
-        Color(("FF$cleaned").toLong(16))
-    } catch (_: Exception) {
-        fallback
+    val cleaned = hex.trim().removePrefix("#")
+    return when {
+        HEX_6_REGEX.matches(cleaned) -> runCatching { Color(("FF$cleaned").toLong(16)) }.getOrDefault(fallback)
+        HEX_8_REGEX.matches(cleaned) -> runCatching { Color(cleaned.toLong(16)) }.getOrDefault(fallback)
+        else -> fallback
     }
 }

@@ -21,6 +21,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.Reader
+import java.net.URLEncoder
 
 data class GrantedSafRoot(
     val id: String,
@@ -110,44 +112,49 @@ class SafFileController(
             val resolved = resolveSafTarget(path)
                 ?: return@withContext missingSafRootError(path)
             val (root, subPath) = resolved
-            val treeUri = Uri.parse(root.treeUriString)
-            val parentDocUri = findSafDocumentUri(treeUri, subPath)
-                ?: return@withContext JSONObject().put("ok", false).put("error", "SAF path not found: $path").toString(2)
-            val docId = DocumentsContract.getDocumentId(parentDocUri)
-            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
-            val arr = JSONArray()
-            appContext.contentResolver.query(
-                childrenUri,
-                arrayOf(
-                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                    DocumentsContract.Document.COLUMN_MIME_TYPE,
-                    DocumentsContract.Document.COLUMN_SIZE
-                ),
-                null,
-                null,
-                null
-            )?.use { c ->
-                while (c.moveToNext()) {
-                    val name = c.getString(1) ?: continue
-                    val mime = c.getString(2) ?: ""
-                    val size = c.getLong(3)
-                    val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
-                    arr.put(JSONObject().apply {
-                        put("name", name)
-                        put("path", if (subPath.isBlank()) "saf://${root.id}/$name" else "saf://${root.id}/$subPath/$name")
-                        put("is_directory", isDir)
-                        put("size_bytes", size)
-                        put("mime_type", mime)
-                    })
+            val treeUri = parseSafUriOrNull(root.treeUriString)
+                ?: return@withContext JSONObject().put("ok", false).put("error", "Invalid SAF tree URI for '${root.id}'.").toString(2)
+            return@withContext runCatching {
+                val parentDocUri = findSafDocumentUri(treeUri, subPath)
+                    ?: return@runCatching JSONObject().put("ok", false).put("error", "SAF path not found: $path").toString(2)
+                val docId = DocumentsContract.getDocumentId(parentDocUri)
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+                val arr = JSONArray()
+                appContext.contentResolver.query(
+                    childrenUri,
+                    arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        DocumentsContract.Document.COLUMN_SIZE
+                    ),
+                    null,
+                    null,
+                    null
+                )?.use { c ->
+                    while (c.moveToNext()) {
+                        val name = c.getString(1) ?: continue
+                        val mime = c.getString(2) ?: ""
+                        val size = c.getLong(3)
+                        val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                        arr.put(JSONObject().apply {
+                            put("name", name)
+                            put("path", if (subPath.isBlank()) "saf://${root.id}/$name" else "saf://${root.id}/$subPath/$name")
+                            put("is_directory", isDir)
+                            put("size_bytes", size)
+                            put("mime_type", mime)
+                        })
+                    }
                 }
+                JSONObject().apply {
+                    put("ok", true)
+                    put("root", "saf://${root.id}")
+                    put("count", arr.length())
+                    put("entries", arr)
+                }.toString(2)
+            }.getOrElse { ex ->
+                JSONObject().put("ok", false).put("error", "SAF list failed (${ex.javaClass.simpleName}): ${ex.message ?: "permission revoked or inaccessible"}").toString(2)
             }
-            return@withContext JSONObject().apply {
-                put("ok", true)
-                put("root", "saf://${root.id}")
-                put("count", arr.length())
-                put("entries", arr)
-            }.toString(2)
         }
 
         val targetDir = resolveWorkspaceFile(path)
@@ -155,31 +162,30 @@ class SafFileController(
         val safRoots = getGrantedRootsOnce()
         val entries = JSONArray()
 
-        if (targetDir == workspaceDir.canonicalFile) {
-            workspaceDir.canonicalFile.walkTopDown()
-                .filter { it != workspaceDir.canonicalFile }
+        val rootCanonical = workspaceDir.canonicalFile
+        if (targetDir == rootCanonical) {
+            rootCanonical.walkTopDown()
+                .filter { it != rootCanonical }
                 .take(80)
                 .forEach { file ->
-                    val rel = file.canonicalPath.removePrefix(workspaceDir.canonicalFile.path)
-                        .trimStart(File.separatorChar).replace(File.separatorChar, '/')
+                    val rel = relativeWorkspacePath(rootCanonical, file)
                     entries.put(JSONObject().apply {
                         put("name", file.name)
                         put("path", rel)
                         put("is_directory", file.isDirectory)
                         put("size_bytes", if (file.isFile) file.length() else 0L)
-                        if (file.isFile) put("preview_url", "http://127.0.0.1:$port/preview/$rel")
+                        if (file.isFile) put("preview_url", "http://127.0.0.1:$port/preview/${encodePreviewPath(rel)}")
                     })
                 }
         } else if (targetDir.exists() && targetDir.isDirectory) {
             targetDir.listFiles().orEmpty().sortedBy { it.name.lowercase() }.forEach { child ->
-                val rel = child.canonicalPath.removePrefix(workspaceDir.canonicalFile.path)
-                    .trimStart(File.separatorChar).replace(File.separatorChar, '/')
+                val rel = relativeWorkspacePath(rootCanonical, child)
                 entries.put(JSONObject().apply {
                     put("name", child.name)
                     put("path", rel)
                     put("is_directory", child.isDirectory)
                     put("size_bytes", if (child.isFile) child.length() else 0L)
-                    if (child.isFile) put("preview_url", "http://127.0.0.1:$port/preview/$rel")
+                    if (child.isFile) put("preview_url", "http://127.0.0.1:$port/preview/${encodePreviewPath(rel)}")
                 })
             }
         } else {
@@ -205,18 +211,25 @@ class SafFileController(
         }
         if (path.startsWith("saf://")) {
             val (root, subPath) = resolveSafTarget(path) ?: return@withContext missingSafRootError(path)
-            val treeUri = Uri.parse(root.treeUriString)
-            val docUri = findSafDocumentUri(treeUri, subPath)
-                ?: return@withContext JSONObject().put("ok", false).put("error", "SAF file not found: $path").toString(2)
-            val text = runCatching {
-                appContext.contentResolver.openInputStream(docUri)?.bufferedReader()?.use { it.readText() }
-            }.getOrNull() ?: return@withContext JSONObject().put("ok", false).put("error", "Unable to read SAF file: $path").toString(2)
-            return@withContext JSONObject().apply {
-                put("ok", true)
-                put("path", path)
-                put("size_bytes", text.toByteArray().size)
-                put("content", text.take(12_000))
-            }.toString(2)
+            val treeUri = parseSafUriOrNull(root.treeUriString)
+                ?: return@withContext JSONObject().put("ok", false).put("error", "Invalid SAF tree URI for '${root.id}'.").toString(2)
+            return@withContext runCatching {
+                val docUri = findSafDocumentUri(treeUri, subPath)
+                    ?: return@runCatching JSONObject().put("ok", false).put("error", "SAF file not found: $path").toString(2)
+                val readPair = appContext.contentResolver.openInputStream(docUri)?.bufferedReader()?.use { reader ->
+                    readBoundedText(reader, MAX_READ_CHARS)
+                } ?: return@runCatching JSONObject().put("ok", false).put("error", "Unable to read SAF file: $path").toString(2)
+                val (text, truncated) = readPair
+                JSONObject().apply {
+                    put("ok", true)
+                    put("path", path)
+                    put("size_bytes", text.toByteArray().size)
+                    put("truncated", truncated)
+                    put("content", text)
+                }.toString(2)
+            }.getOrElse { ex ->
+                JSONObject().put("ok", false).put("error", "Unable to read SAF file (${ex.javaClass.simpleName}): ${ex.message ?: path}").toString(2)
+            }
         }
 
         val file = resolveWorkspaceFile(path)
@@ -224,13 +237,18 @@ class SafFileController(
         if (!file.exists() || !file.isFile) {
             return@withContext JSONObject().put("ok", false).put("error", "File '$path' does not exist.").toString(2)
         }
-        val text = file.readText()
-        JSONObject().apply {
-            put("ok", true)
-            put("path", path)
-            put("size_bytes", file.length())
-            put("content", text.take(12_000))
-        }.toString(2)
+        runCatching {
+            val (text, truncated) = file.bufferedReader().use { readBoundedText(it, MAX_READ_CHARS) }
+            JSONObject().apply {
+                put("ok", true)
+                put("path", path)
+                put("size_bytes", file.length())
+                put("truncated", truncated)
+                put("content", text)
+            }.toString(2)
+        }.getOrElse { ex ->
+            JSONObject().put("ok", false).put("error", "Unable to read '$path' (${ex.javaClass.simpleName}): ${ex.message ?: "I/O error"}").toString(2)
+        }
     }
 
     suspend fun writeFile(rawPath: String, content: String): String = withContext(Dispatchers.IO) {
@@ -240,43 +258,55 @@ class SafFileController(
             if (subPath.isBlank()) {
                 return@withContext JSONObject().put("ok", false).put("error", "Specify a filename after saf://${root.id}/").toString(2)
             }
-            val treeUri = Uri.parse(root.treeUriString)
-            val parentRel = if ('/' in subPath) subPath.substringBeforeLast('/') else ""
-            val fileName = subPath.substringAfterLast('/')
-            val parentUri = ensureSafDirectory(treeUri, parentRel)
-                ?: return@withContext JSONObject().put("ok", false).put("error", "Could not access parent SAF directory.").toString(2)
-            val existing = findChildInSafDir(treeUri, parentUri, fileName)
-            val targetDocUri = existing ?: DocumentsContract.createDocument(
-                appContext.contentResolver,
-                parentUri,
-                guessMimeType(fileName),
-                fileName
-            ) ?: return@withContext JSONObject().put("ok", false).put("error", "Failed to create SAF file '$fileName'.").toString(2)
+            val treeUri = parseSafUriOrNull(root.treeUriString)
+                ?: return@withContext JSONObject().put("ok", false).put("error", "Invalid SAF tree URI for '${root.id}'.").toString(2)
+            return@withContext runCatching {
+                val parentRel = if ('/' in subPath) subPath.substringBeforeLast('/') else ""
+                val fileName = subPath.substringAfterLast('/')
+                val parentUri = ensureSafDirectory(treeUri, parentRel)
+                    ?: return@runCatching JSONObject().put("ok", false).put("error", "Could not access parent SAF directory.").toString(2)
+                val existing = findChildInSafDir(treeUri, parentUri, fileName)
+                val targetDocUri = existing ?: DocumentsContract.createDocument(
+                    appContext.contentResolver,
+                    parentUri,
+                    guessMimeType(fileName),
+                    fileName
+                ) ?: return@runCatching JSONObject().put("ok", false).put("error", "Failed to create SAF file '$fileName'.").toString(2)
 
-            appContext.contentResolver.openOutputStream(targetDocUri, "wt")?.use { out ->
-                out.write(content.toByteArray())
+                val outStream = appContext.contentResolver.openOutputStream(targetDocUri, "wt")
+                    ?: return@runCatching JSONObject().put("ok", false).put("error", "Failed to open SAF output stream for '$fileName'.").toString(2)
+                val bytes = content.toByteArray()
+                outStream.use { out -> out.write(bytes) }
+                JSONObject().apply {
+                    put("ok", true)
+                    put("path", path)
+                    put("size_bytes", bytes.size)
+                }.toString(2)
+            }.getOrElse { ex ->
+                JSONObject().put("ok", false).put("error", "SAF write failed (${ex.javaClass.simpleName}): ${ex.message ?: "permission revoked or storage full"}").toString(2)
             }
-            return@withContext JSONObject().apply {
-                put("ok", true)
-                put("path", path)
-                put("size_bytes", content.toByteArray().size)
-            }.toString(2)
         }
 
         val cleaned = path.trimStart('/').ifBlank { "index.html" }
         val file = resolveWorkspaceFile(cleaned)
             ?: return@withContext JSONObject().put("ok", false).put("error", "Invalid path '$cleaned'").toString(2)
-        file.parentFile?.mkdirs()
-        file.writeText(content)
-        AgentRepository.bumpWorkspaceVersion()
-
-        val previewUrl = "http://127.0.0.1:$port/preview/$cleaned"
-        JSONObject().apply {
-            put("ok", true)
-            put("path", cleaned)
-            put("size_bytes", file.length())
-            put("preview_url", previewUrl)
-        }.toString(2)
+        if (file == workspaceDir.canonicalFile) {
+            return@withContext JSONObject().put("ok", false).put("error", "Cannot overwrite workspace root directory.").toString(2)
+        }
+        return@withContext runCatching {
+            file.parentFile?.mkdirs()
+            file.writeText(content)
+            AgentRepository.bumpWorkspaceVersion()
+            val previewUrl = "http://127.0.0.1:$port/preview/${encodePreviewPath(cleaned)}"
+            JSONObject().apply {
+                put("ok", true)
+                put("path", cleaned)
+                put("size_bytes", file.length())
+                put("preview_url", previewUrl)
+            }.toString(2)
+        }.getOrElse { ex ->
+            JSONObject().put("ok", false).put("error", "Write failed (${ex.javaClass.simpleName}): ${ex.message ?: "I/O error"}").toString(2)
+        }
     }
 
     suspend fun createDirectory(rawPath: String): String = withContext(Dispatchers.IO) {
@@ -286,8 +316,9 @@ class SafFileController(
         }
         if (path.startsWith("saf://")) {
             val (root, subPath) = resolveSafTarget(path) ?: return@withContext missingSafRootError(path)
-            val treeUri = Uri.parse(root.treeUriString)
-            val dirUri = ensureSafDirectory(treeUri, subPath)
+            val treeUri = parseSafUriOrNull(root.treeUriString)
+                ?: return@withContext JSONObject().put("ok", false).put("error", "Invalid SAF tree URI for '${root.id}'.").toString(2)
+            val dirUri = runCatching { ensureSafDirectory(treeUri, subPath) }.getOrNull()
             return@withContext if (dirUri != null) {
                 JSONObject().put("ok", true).put("created", path).toString(2)
             } else {
@@ -308,6 +339,14 @@ class SafFileController(
     }
 
     suspend fun moveFile(sourcePath: String, destPath: String): String = withContext(Dispatchers.IO) {
+        if (areSameTarget(sourcePath, destPath)) {
+            return@withContext JSONObject().apply {
+                put("ok", true)
+                put("moved_from", sourcePath)
+                put("moved_to", destPath)
+                put("noop", true)
+            }.toString(2)
+        }
         val srcBytes = readBytes(sourcePath)
             ?: return@withContext JSONObject().put("ok", false).put("error", "Source file not found or unreadable: $sourcePath").toString(2)
         val writeRes = JSONObject(writeBytes(destPath, srcBytes))
@@ -321,14 +360,15 @@ class SafFileController(
     }
 
     suspend fun renameFile(rawPath: String, newName: String): String = withContext(Dispatchers.IO) {
-        val cleanName = newName.trim().replace("/", "")
-        if (cleanName.isBlank()) {
-            return@withContext JSONObject().put("ok", false).put("error", "'new_name' must be a valid filename.").toString(2)
+        val cleanName = newName.trim()
+        if (!isValidSingleFileName(cleanName)) {
+            return@withContext JSONObject().put("ok", false).put("error", "'new_name' must be a valid single filename without path separators.").toString(2)
         }
         if (rawPath.startsWith("saf://")) {
             val (root, subPath) = resolveSafTarget(rawPath) ?: return@withContext missingSafRootError(rawPath)
-            val treeUri = Uri.parse(root.treeUriString)
-            val docUri = findSafDocumentUri(treeUri, subPath)
+            val treeUri = parseSafUriOrNull(root.treeUriString)
+                ?: return@withContext JSONObject().put("ok", false).put("error", "Invalid SAF tree URI for '${root.id}'.").toString(2)
+            val docUri = runCatching { findSafDocumentUri(treeUri, subPath) }.getOrNull()
                 ?: return@withContext JSONObject().put("ok", false).put("error", "SAF file not found: $rawPath").toString(2)
             val renamed = runCatching { DocumentsContract.renameDocument(appContext.contentResolver, docUri, cleanName) }.getOrNull()
             return@withContext JSONObject().apply {
@@ -337,36 +377,79 @@ class SafFileController(
                 put("new_name", cleanName)
             }.toString(2)
         }
+        if (isWorkspaceRootPath(rawPath)) {
+            return@withContext JSONObject().put("ok", false).put("error", "Cannot rename workspace root.").toString(2)
+        }
         val file = resolveWorkspaceFile(rawPath)
             ?: return@withContext JSONObject().put("ok", false).put("error", "Invalid path '$rawPath'").toString(2)
+        val rootCanonical = workspaceDir.canonicalFile
+        if (file == rootCanonical) {
+            return@withContext JSONObject().put("ok", false).put("error", "Cannot rename workspace root.").toString(2)
+        }
         if (!file.exists()) return@withContext JSONObject().put("ok", false).put("error", "Not found: $rawPath").toString(2)
-        val target = File(file.parentFile, cleanName)
-        val ok = file.renameTo(target)
+        val parentDir = file.parentFile ?: return@withContext JSONObject().put("ok", false).put("error", "Missing parent directory.").toString(2)
+        val target = File(parentDir, cleanName).canonicalFile
+        if (!target.path.startsWith(rootCanonical.path + File.separator)) {
+            return@withContext JSONObject().put("ok", false).put("error", "Target filename escapes workspace.").toString(2)
+        }
+        if (target == file.canonicalFile) {
+            return@withContext JSONObject().put("ok", true).put("new_name", cleanName).put("noop", true).toString(2)
+        }
+        if (target.exists()) {
+            return@withContext JSONObject().put("ok", false).put("error", "A file or folder named '$cleanName' already exists.").toString(2)
+        }
+        val ok = runCatching { file.renameTo(target) }.getOrDefault(false)
         if (ok) AgentRepository.bumpWorkspaceVersion()
         JSONObject().put("ok", ok).put("new_name", cleanName).toString(2)
     }
 
     suspend fun deleteFile(rawPath: String): String = withContext(Dispatchers.IO) {
-        if (rawPath.startsWith("saf://")) {
-            val (root, subPath) = resolveSafTarget(rawPath) ?: return@withContext missingSafRootError(rawPath)
-            val treeUri = Uri.parse(root.treeUriString)
-            val docUri = findSafDocumentUri(treeUri, subPath)
-                ?: return@withContext JSONObject().put("ok", false).put("error", "SAF path not found: $rawPath").toString(2)
-            val ok = runCatching { DocumentsContract.deleteDocument(appContext.contentResolver, docUri) }.getOrDefault(false)
-            return@withContext JSONObject().put("ok", ok).put("deleted", rawPath).toString(2)
+        val trimmed = rawPath.trim()
+        if (trimmed.isBlank() || isWorkspaceRootPath(trimmed)) {
+            return@withContext JSONObject().put("ok", false).put("error", "Cannot delete workspace root or empty path.").toString(2)
         }
-        val file = resolveWorkspaceFile(rawPath)
-            ?: return@withContext JSONObject().put("ok", false).put("error", "Invalid path '$rawPath'").toString(2)
-        val ok = file.exists() && file.deleteRecursively()
+        if (trimmed.startsWith("saf://")) {
+            val (root, subPath) = resolveSafTarget(trimmed) ?: return@withContext missingSafRootError(trimmed)
+            if (subPath.isBlank()) {
+                return@withContext JSONObject().put("ok", false).put("error", "Cannot delete granted SAF root folder.").toString(2)
+            }
+            val treeUri = parseSafUriOrNull(root.treeUriString)
+                ?: return@withContext JSONObject().put("ok", false).put("error", "Invalid SAF tree URI for '${root.id}'.").toString(2)
+            val docUri = runCatching { findSafDocumentUri(treeUri, subPath) }.getOrNull()
+                ?: return@withContext JSONObject().put("ok", false).put("error", "SAF path not found: $trimmed").toString(2)
+            val ok = runCatching { DocumentsContract.deleteDocument(appContext.contentResolver, docUri) }.getOrDefault(false)
+            return@withContext JSONObject().put("ok", ok).put("deleted", trimmed).toString(2)
+        }
+        val file = resolveWorkspaceFile(trimmed)
+            ?: return@withContext JSONObject().put("ok", false).put("error", "Invalid path '$trimmed'").toString(2)
+        if (file == workspaceDir.canonicalFile) {
+            return@withContext JSONObject().put("ok", false).put("error", "Cannot delete workspace root directory.").toString(2)
+        }
+        val ok = runCatching { file.exists() && file.deleteRecursively() }.getOrDefault(false)
         if (ok) AgentRepository.bumpWorkspaceVersion()
-        JSONObject().put("ok", ok).put("deleted", rawPath).toString(2)
+        JSONObject().put("ok", ok).put("deleted", trimmed).toString(2)
+    }
+
+    private suspend fun areSameTarget(sourcePath: String, destPath: String): Boolean {
+        val src = sourcePath.trim()
+        val dst = destPath.trim()
+        if (src.isBlank() || dst.isBlank()) return false
+        if (src.startsWith("saf://") && dst.startsWith("saf://")) {
+            val s = resolveSafTarget(src) ?: return false
+            val d = resolveSafTarget(dst) ?: return false
+            return s.first.treeUriString == d.first.treeUriString && s.second.equals(d.second, ignoreCase = false)
+        }
+        if (src.startsWith("saf://") || dst.startsWith("saf://")) return false
+        val srcFile = resolveWorkspaceFile(src) ?: return false
+        val dstFile = resolveWorkspaceFile(dst) ?: return false
+        return srcFile == dstFile
     }
 
     private suspend fun readBytes(rawPath: String): ByteArray? {
         if (rawPath.startsWith("saf://")) {
             val (root, subPath) = resolveSafTarget(rawPath) ?: return null
-            val treeUri = Uri.parse(root.treeUriString)
-            val docUri = findSafDocumentUri(treeUri, subPath) ?: return null
+            val treeUri = parseSafUriOrNull(root.treeUriString) ?: return null
+            val docUri = runCatching { findSafDocumentUri(treeUri, subPath) }.getOrNull() ?: return null
             return runCatching { appContext.contentResolver.openInputStream(docUri)?.use { it.readBytes() } }.getOrNull()
         }
         val file = resolveWorkspaceFile(rawPath) ?: return null
@@ -376,29 +459,64 @@ class SafFileController(
     private suspend fun writeBytes(rawPath: String, bytes: ByteArray): String {
         if (rawPath.startsWith("saf://")) {
             val (root, subPath) = resolveSafTarget(rawPath) ?: return missingSafRootError(rawPath)
-            val treeUri = Uri.parse(root.treeUriString)
-            val parentRel = if ('/' in subPath) subPath.substringBeforeLast('/') else ""
-            val fileName = subPath.substringAfterLast('/')
-            val parentUri = ensureSafDirectory(treeUri, parentRel)
-                ?: return JSONObject().put("ok", false).put("error", "Could not access destination SAF directory.").toString(2)
-            val targetDocUri = findChildInSafDir(treeUri, parentUri, fileName)
-                ?: DocumentsContract.createDocument(appContext.contentResolver, parentUri, guessMimeType(fileName), fileName)
-                ?: return JSONObject().put("ok", false).put("error", "Failed to create SAF file '$fileName'.").toString(2)
-            appContext.contentResolver.openOutputStream(targetDocUri, "wt")?.use { it.write(bytes) }
-            return JSONObject().put("ok", true).put("path", rawPath).put("size_bytes", bytes.size).toString(2)
+            if (subPath.isBlank()) {
+                return JSONObject().put("ok", false).put("error", "Specify a filename after saf://${root.id}/").toString(2)
+            }
+            val treeUri = parseSafUriOrNull(root.treeUriString)
+                ?: return JSONObject().put("ok", false).put("error", "Invalid SAF tree URI for '${root.id}'.").toString(2)
+            return runCatching {
+                val parentRel = if ('/' in subPath) subPath.substringBeforeLast('/') else ""
+                val fileName = subPath.substringAfterLast('/')
+                val parentUri = ensureSafDirectory(treeUri, parentRel)
+                    ?: return@runCatching JSONObject().put("ok", false).put("error", "Could not access destination SAF directory.").toString(2)
+                val targetDocUri = findChildInSafDir(treeUri, parentUri, fileName)
+                    ?: DocumentsContract.createDocument(appContext.contentResolver, parentUri, guessMimeType(fileName), fileName)
+                    ?: return@runCatching JSONObject().put("ok", false).put("error", "Failed to create SAF file '$fileName'.").toString(2)
+                val outStream = appContext.contentResolver.openOutputStream(targetDocUri, "wt")
+                    ?: return@runCatching JSONObject().put("ok", false).put("error", "Failed to open SAF output stream for '$fileName'.").toString(2)
+                outStream.use { it.write(bytes) }
+                JSONObject().put("ok", true).put("path", rawPath).put("size_bytes", bytes.size).toString(2)
+            }.getOrElse { ex ->
+                JSONObject().put("ok", false).put("error", "SAF write failed (${ex.javaClass.simpleName}): ${ex.message ?: "permission revoked or storage full"}").toString(2)
+            }
         }
         val cleaned = rawPath.trimStart('/')
+        if (cleaned.isBlank() || isWorkspaceRootPath(cleaned)) {
+            return JSONObject().put("ok", false).put("error", "Invalid destination path '$rawPath'").toString(2)
+        }
         val file = resolveWorkspaceFile(cleaned)
             ?: return JSONObject().put("ok", false).put("error", "Invalid destination path '$rawPath'").toString(2)
-        file.parentFile?.mkdirs()
-        file.writeBytes(bytes)
-        AgentRepository.bumpWorkspaceVersion()
-        return JSONObject().apply {
-            put("ok", true)
-            put("path", cleaned)
-            put("size_bytes", bytes.size)
-            put("preview_url", "http://127.0.0.1:$port/preview/$cleaned")
-        }.toString(2)
+        if (file == workspaceDir.canonicalFile) {
+            return JSONObject().put("ok", false).put("error", "Invalid destination path '$rawPath'").toString(2)
+        }
+        return runCatching {
+            file.parentFile?.mkdirs()
+            file.writeBytes(bytes)
+            AgentRepository.bumpWorkspaceVersion()
+            JSONObject().apply {
+                put("ok", true)
+                put("path", cleaned)
+                put("size_bytes", bytes.size)
+                put("preview_url", "http://127.0.0.1:$port/preview/${encodePreviewPath(cleaned)}")
+            }.toString(2)
+        }.getOrElse { ex ->
+            JSONObject().put("ok", false).put("error", "Write failed (${ex.javaClass.simpleName}): ${ex.message ?: "I/O error"}").toString(2)
+        }
+    }
+
+    private fun parseSafUriOrNull(uriString: String): Uri? = runCatching {
+        val parsed = Uri.parse(uriString)
+        if (parsed.scheme.isNullOrBlank()) null else parsed
+    }.getOrNull()
+
+    private fun relativeWorkspacePath(rootCanonical: File, target: File): String {
+        val prefix = rootCanonical.path.trimEnd(File.separatorChar) + File.separator
+        val raw = if (target.canonicalPath.startsWith(prefix)) {
+            target.canonicalPath.removePrefix(prefix)
+        } else {
+            target.canonicalPath.removePrefix(rootCanonical.path).trimStart(File.separatorChar)
+        }
+        return raw.replace(File.separatorChar, '/')
     }
 
     private fun findSafDocumentUri(treeUri: Uri, subPath: String): Uri? {
@@ -473,5 +591,43 @@ class SafFileController(
 
     companion object {
         private val KEY_SAF_ROOTS = stringPreferencesKey("saf_roots_json")
+        internal const val MAX_READ_CHARS = 12_000
+
+        internal fun isWorkspaceRootPath(rawPath: String): Boolean {
+            val normalized = rawPath.trim().replace('\\', '/').trim('/')
+            return normalized.isEmpty() || normalized == "."
+        }
+
+        internal fun isValidSingleFileName(name: String): Boolean {
+            val trimmed = name.trim()
+            if (trimmed.isEmpty() || trimmed == "." || trimmed == "..") return false
+            if ('/' in trimmed || '\\' in trimmed || '\u0000' in trimmed) return false
+            return true
+        }
+
+        internal fun encodePreviewPath(relativePath: String): String {
+            return relativePath.trimStart('/').split('/')
+                .filter { it.isNotEmpty() }
+                .joinToString("/") { seg ->
+                    URLEncoder.encode(seg, "UTF-8").replace("+", "%20")
+                }
+        }
+
+        internal fun readBoundedText(reader: Reader, maxChars: Int = MAX_READ_CHARS): Pair<String, Boolean> {
+            val limit = maxChars.coerceAtLeast(1)
+            val sb = StringBuilder(limit.coerceAtMost(4096))
+            val buf = CharArray(2048)
+            var remaining = limit + 1
+            while (remaining > 0) {
+                val toRead = buf.size.coerceAtMost(remaining)
+                val n = reader.read(buf, 0, toRead)
+                if (n <= 0) break
+                sb.append(buf, 0, n)
+                remaining -= n
+            }
+            val truncated = sb.length > limit
+            val text = if (truncated) sb.substring(0, limit) else sb.toString()
+            return text to truncated
+        }
     }
 }

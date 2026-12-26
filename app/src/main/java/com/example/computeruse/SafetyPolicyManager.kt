@@ -65,7 +65,9 @@ object SafetyPolicyManager {
 
     private val pendingDeferreds = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     private val activeTaskJobs = ConcurrentHashMap<String, Job>()
-    private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private val timeFmt: ThreadLocal<SimpleDateFormat> = ThreadLocal.withInitial {
+        SimpleDateFormat("HH:mm:ss", Locale.US)
+    }
 
     @Volatile
     private var terminalEngineRef: TerminalExecutionEngine? = null
@@ -129,12 +131,14 @@ object SafetyPolicyManager {
 
     fun clearTaskJob(taskId: String) {
         activeTaskJobs.remove(taskId)
-        if (_state.value.activeTaskId == taskId) {
-            _state.update {
-                it.copy(
+        _state.update { cur ->
+            if (cur.activeTaskId == taskId) {
+                cur.copy(
                     isTaskRunning = false,
-                    activeTaskCurrentAction = if (it.emergencyStopTriggered) "Stopped by user" else "Idle"
+                    activeTaskCurrentAction = if (cur.emergencyStopTriggered) "Stopped by user" else "Idle"
                 )
+            } else {
+                cur
             }
         }
     }
@@ -172,9 +176,10 @@ object SafetyPolicyManager {
     }
 
     fun recordAction(toolName: String, status: String, summary: String, isError: Boolean = false) {
+        val formattedTime = timeFmt.get()?.format(Date()) ?: SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         val entry = SafetyActionRecord(
             id = UUID.randomUUID().toString().take(8),
-            time = timeFmt.format(Date()),
+            time = formattedTime,
             toolName = toolName,
             status = status,
             summary = summary.take(160).replace('\n', ' '),
@@ -207,6 +212,10 @@ object SafetyPolicyManager {
         val approvalId = "apr_${UUID.randomUUID().toString().take(8)}"
         val deferred = CompletableDeferred<Boolean>()
         pendingDeferreds[approvalId] = deferred
+        if (_state.value.emergencyStopTriggered) {
+            pendingDeferreds.remove(approvalId)
+            return false
+        }
 
         val argsSummary = args.toString().take(240)
         _state.update {

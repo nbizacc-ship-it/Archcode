@@ -51,7 +51,9 @@ class AgentRepository(context: Context) {
 
     companion object {
         private val KEY_AGENT_CONFIG = stringPreferencesKey("agent_config_json")
-        private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+        private val timeFmt = ThreadLocal.withInitial { SimpleDateFormat("HH:mm:ss", Locale.US) }
+
+        internal fun formatTimestampNow(): String = timeFmt.get()?.format(Date()).orEmpty()
 
         private val _toolLogs = MutableStateFlow<List<AgentToolLog>>(emptyList())
         val toolLogs: StateFlow<List<AgentToolLog>> = _toolLogs.asStateFlow()
@@ -83,7 +85,7 @@ class AgentRepository(context: Context) {
         fun recordToolLog(toolName: String, summary: String, isError: Boolean = false) {
             val entry = AgentToolLog(
                 id = UUID.randomUUID().toString().take(8),
-                time = timeFmt.format(Date()),
+                time = formatTimestampNow(),
                 toolName = toolName,
                 summary = summary,
                 isError = isError

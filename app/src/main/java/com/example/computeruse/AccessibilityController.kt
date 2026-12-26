@@ -15,7 +15,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.ConcurrentHashMap
 
 data class IndexedUiElement(
     val id: Int,
@@ -30,12 +29,16 @@ data class IndexedUiElement(
 
 object AccessibilityController {
 
-    private val lastIndexedElements = ConcurrentHashMap<Int, IndexedUiElement>()
+    private const val MAX_TRAVERSAL_DEPTH = 24
+    private const val MAX_TRAVERSAL_NODES = 650
+
+    @Volatile
+    private var lastIndexedElements: Map<Int, IndexedUiElement> = emptyMap()
 
     fun getIndexedElement(id: Int): IndexedUiElement? = lastIndexedElements[id]
 
     fun clearIndexedElements() {
-        lastIndexedElements.clear()
+        lastIndexedElements = emptyMap()
     }
 
     internal fun formatCompactElementLine(
@@ -111,7 +114,7 @@ object AccessibilityController {
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        runCatching { context.startActivity(intent) }
     }
 
     private fun requireServiceOrErrorJson(): Pair<ArchCodeAccessibilityService?, String?> {
@@ -131,7 +134,7 @@ object AccessibilityController {
     suspend fun getHierarchy(maxDepth: Int = 10, includeInvisible: Boolean = false): String =
         withContext(Dispatchers.Default) {
             val (svc, err) = requireServiceOrErrorJson()
-            if (svc == null) return@withContext err!!
+            if (svc == null) return@withContext err ?: """{"ok":false,"error":"Accessibility service is not bound."}"""
 
             val root = ImeKeyboardController.appRootNode(svc)
                 ?: return@withContext JSONObject()
@@ -145,32 +148,37 @@ object AccessibilityController {
             val clampedDepth = maxDepth.coerceIn(2, 18)
             var counter = 1
 
+            var visited = 0
             fun traverse(node: AccessibilityNodeInfo?, depth: Int) {
-                if (node == null || depth > clampedDepth || counter > 120) return
-                val visible = node.isVisibleToUser
-                val text = readNonHintText(node)
-                val desc = node.contentDescription?.toString().orEmpty()
-                val viewId = node.viewIdResourceName?.substringAfter(":id/").orEmpty()
-                val cls = node.className?.toString()?.substringAfterLast('.').orEmpty()
-                val clickable = isNodeClickable(node)
-                val actionable = clickable || node.isEditable || node.isScrollable || node.isLongClickable
+                if (node == null || depth > clampedDepth || counter > 120 || visited >= MAX_TRAVERSAL_NODES) return
+                visited++
+                val visible = runCatching { node.isVisibleToUser }.getOrDefault(false)
+                val text = runCatching { readNonHintText(node) }.getOrDefault("")
+                val desc = runCatching { node.contentDescription?.toString().orEmpty() }.getOrDefault("")
+                val viewId = runCatching { node.viewIdResourceName?.substringAfter(":id/").orEmpty() }.getOrDefault("")
+                val cls = runCatching { node.className?.toString()?.substringAfterLast('.').orEmpty() }.getOrDefault("")
+                val clickable = runCatching { isNodeClickable(node) }.getOrDefault(false)
+                val isEditable = runCatching { node.isEditable }.getOrDefault(false)
+                val isScrollable = runCatching { node.isScrollable }.getOrDefault(false)
+                val isLongClickable = runCatching { node.isLongClickable }.getOrDefault(false)
+                val actionable = clickable || isEditable || isScrollable || isLongClickable
 
                 if ((visible || includeInvisible) &&
                     (text.isNotBlank() || desc.isNotBlank() || viewId.isNotBlank() || actionable)
                 ) {
                     val bounds = Rect()
-                    node.getBoundsInScreen(bounds)
+                    runCatching { node.getBoundsInScreen(bounds) }
                     if (!bounds.isEmpty && bounds.width() > 0 && bounds.height() > 0) {
                         val elId = counter++
                         val label = text.ifBlank { desc }.ifBlank { viewId }
                         newIndex[elId] = IndexedUiElement(
                             id = elId,
                             label = label.take(80),
-                            viewId = node.viewIdResourceName.orEmpty(),
+                            viewId = runCatching { node.viewIdResourceName.orEmpty() }.getOrDefault(""),
                             className = cls,
                             clickable = clickable,
-                            editable = node.isEditable,
-                            scrollable = node.isScrollable,
+                            editable = isEditable,
+                            scrollable = isScrollable,
                             bounds = Rect(bounds)
                         )
                         compactLines.add(
@@ -181,8 +189,8 @@ object AccessibilityController {
                                 contentDesc = desc,
                                 viewId = viewId,
                                 clickable = clickable,
-                                editable = node.isEditable,
-                                scrollable = node.isScrollable,
+                                editable = isEditable,
+                                scrollable = isScrollable,
                                 centerX = bounds.centerX(),
                                 centerY = bounds.centerY()
                             )
@@ -194,47 +202,48 @@ object AccessibilityController {
                             if (desc.isNotBlank()) put("content_desc", desc.take(100))
                             if (viewId.isNotBlank()) put("view_id", viewId)
                             if (clickable) put("clickable", true)
-                            if (node.isEditable) put("editable", true)
-                            if (node.isScrollable) put("scrollable", true)
-                            if (node.isFocused) put("focused", true)
+                            if (isEditable) put("editable", true)
+                            if (isScrollable) put("scrollable", true)
+                            if (runCatching { node.isFocused }.getOrDefault(false)) put("focused", true)
                             put("x", bounds.centerX())
                             put("y", bounds.centerY())
                         })
                     }
                 }
-                for (i in 0 until node.childCount) {
-                    traverse(node.getChild(i), depth + 1)
+                val count = runCatching { node.childCount }.getOrDefault(0)
+                for (i in 0 until count) {
+                    val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                    traverse(child, depth + 1)
                 }
             }
 
             traverse(root, 0)
-            lastIndexedElements.clear()
-            lastIndexedElements.putAll(newIndex)
+            lastIndexedElements = newIndex.toMap()
 
             val (realW, realH) = svc.getRealDisplaySize()
-            val imeWin = ImeKeyboardController.findImeWindow(svc)
-            val sendCandidates = ImeKeyboardController.findSendButtonCandidates(root)
+            val imeWin = runCatching { ImeKeyboardController.findImeWindow(svc) }.getOrNull()
+            val sendCandidates = runCatching { ImeKeyboardController.findSendButtonCandidates(root) }.getOrDefault(emptyList())
             JSONObject().apply {
                 put("ok", true)
-                put("package", root.packageName?.toString().orEmpty())
+                put("package", runCatching { root.packageName?.toString().orEmpty() }.getOrDefault(""))
                 put("screen_width", realW)
                 put("screen_height", realH)
                 put("ime_visible", imeWin != null)
                 if (imeWin != null) {
-                    put("ime_package", imeWin.root?.packageName?.toString().orEmpty())
+                    put("ime_package", runCatching { imeWin.root?.packageName?.toString().orEmpty() }.getOrDefault(""))
                 }
                 put("send_button_count", sendCandidates.count { it.enabled })
                 put("element_count", elements.length())
                 put("tip", "Pass element_id (from [N] lines) to ui.tap, ui.long_press, ui.double_tap, or ui.type_text for fast accurate actions.")
                 put("compact_tree", compactLines.joinToString("\n"))
                 put("elements", elements)
-            }.toString(2)
+            }.toString()
         }
 
     suspend fun findElement(query: String, matchBy: String = "any", index: Int = 0): String =
         withContext(Dispatchers.Default) {
             val (svc, err) = requireServiceOrErrorJson()
-            if (svc == null) return@withContext err!!
+            if (svc == null) return@withContext err ?: """{"ok":false,"error":"Accessibility service is not bound."}"""
             val roots = collectSearchRoots(svc)
             if (roots.isEmpty()) {
                 return@withContext JSONObject().put("ok", false).put("error", "No active window root available.").toString(2)
@@ -281,7 +290,7 @@ object AccessibilityController {
     ): String =
         withContext(Dispatchers.Default) {
             val (svc, err) = requireServiceOrErrorJson()
-            if (svc == null) return@withContext err!!
+            if (svc == null) return@withContext err ?: """{"ok":false,"error":"Accessibility service is not bound."}"""
 
             // Fast path: tap by numbered [element_id] returned by ui.get_hierarchy
             if (elementId > 0) {
@@ -395,7 +404,7 @@ object AccessibilityController {
         elementId: Int = -1
     ): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
-        if (svc == null) return@withContext err!!
+        if (svc == null) return@withContext err ?: """{"ok":false,"error":"Accessibility service is not bound."}"""
 
         var targetX = x
         var targetY = y
@@ -443,7 +452,7 @@ object AccessibilityController {
         elementId: Int = -1
     ): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
-        if (svc == null) return@withContext err!!
+        if (svc == null) return@withContext err ?: """{"ok":false,"error":"Accessibility service is not bound."}"""
         val root = ImeKeyboardController.appRootNode(svc)
             ?: return@withContext JSONObject().put("ok", false).put("error", "No active window root available.").toString(2)
 
@@ -519,7 +528,7 @@ object AccessibilityController {
         elementId: Int = -1
     ): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
-        if (svc == null) return@withContext err!!
+        if (svc == null) return@withContext err ?: """{"ok":false,"error":"Accessibility service is not bound."}"""
 
         var targetX = x
         var targetY = y
@@ -563,7 +572,7 @@ object AccessibilityController {
         moveMs: Long = 180L
     ): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
-        if (svc == null) return@withContext err!!
+        if (svc == null) return@withContext err ?: """{"ok":false,"error":"Accessibility service is not bound."}"""
         val ok = svc.dispatchDragGesture(startX, startY, endX, endY, holdMs, moveMs)
         JSONObject().apply {
             put("ok", ok)
@@ -584,7 +593,7 @@ object AccessibilityController {
         durationMs: Long = 140L
     ): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
-        if (svc == null) return@withContext err!!
+        if (svc == null) return@withContext err ?: """{"ok":false,"error":"Accessibility service is not bound."}"""
         val dm = svc.resources.displayMetrics
         val cx = if (centerX > 0f) centerX else dm.widthPixels / 2f
         val cy = if (centerY > 0f) centerY else dm.heightPixels / 2f
@@ -600,7 +609,7 @@ object AccessibilityController {
 
     suspend fun textAction(action: String): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
-        if (svc == null) return@withContext err!!
+        if (svc == null) return@withContext err ?: """{"ok":false,"error":"Accessibility service is not bound."}"""
         val root = ImeKeyboardController.appRootNode(svc)
             ?: return@withContext JSONObject().put("ok", false).put("error", "No active window root available.").toString(2)
         val target = findFocusedOrFirstEditable(root)
@@ -642,7 +651,7 @@ object AccessibilityController {
 
     suspend fun scroll(direction: String = "down"): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
-        if (svc == null) return@withContext err!!
+        if (svc == null) return@withContext err ?: """{"ok":false,"error":"Accessibility service is not bound."}"""
         val root = ImeKeyboardController.appRootNode(svc)
         val scrollable = root?.let { findScrollableNode(it) }
         val norm = direction.trim().lowercase()
@@ -686,7 +695,7 @@ object AccessibilityController {
         curved: Boolean = false
     ): String = withContext(Dispatchers.Default) {
         val (svc, err) = requireServiceOrErrorJson()
-        if (svc == null) return@withContext err!!
+        if (svc == null) return@withContext err ?: """{"ok":false,"error":"Accessibility service is not bound."}"""
         val ok = svc.dispatchSwipeGesture(startX, startY, endX, endY, durationMs, curved = curved)
         JSONObject().apply {
             put("ok", ok)
@@ -704,7 +713,7 @@ object AccessibilityController {
 
     fun globalAction(action: String): String {
         val (svc, err) = requireServiceOrErrorJson()
-        if (svc == null) return err!!
+        if (svc == null) return err ?: """{"ok":false,"error":"Accessibility service is not bound."}"""
         val norm = action.trim().lowercase()
         val code = when (norm) {
             "back" -> AccessibilityService.GLOBAL_ACTION_BACK
@@ -817,12 +826,14 @@ object AccessibilityController {
         matchBy: String
     ): List<AccessibilityNodeInfo> {
         val out = mutableListOf<AccessibilityNodeInfo>()
-        fun dfs(node: AccessibilityNodeInfo?) {
-            if (node == null) return
-            val txt = node.text?.toString().orEmpty().lowercase()
-            val desc = node.contentDescription?.toString().orEmpty().lowercase()
-            val vid = node.viewIdResourceName.orEmpty().lowercase()
-            val cls = node.className?.toString().orEmpty().lowercase()
+        var visited = 0
+        fun dfs(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > MAX_TRAVERSAL_DEPTH || visited >= MAX_TRAVERSAL_NODES) return
+            visited++
+            val txt = runCatching { node.text?.toString().orEmpty().lowercase() }.getOrDefault("")
+            val desc = runCatching { node.contentDescription?.toString().orEmpty().lowercase() }.getOrDefault("")
+            val vid = runCatching { node.viewIdResourceName.orEmpty().lowercase() }.getOrDefault("")
+            val cls = runCatching { node.className?.toString().orEmpty().lowercase() }.getOrDefault("")
             val matched = when (matchBy.lowercase()) {
                 "text" -> needleLower in txt
                 "content_desc" -> needleLower in desc
@@ -830,14 +841,16 @@ object AccessibilityController {
                 "class" -> needleLower in cls
                 else -> needleLower in txt || needleLower in desc || needleLower in vid
             }
-            if (matched && node.isVisibleToUser) {
+            if (matched && runCatching { node.isVisibleToUser }.getOrDefault(false)) {
                 out.add(node)
             }
-            for (i in 0 until node.childCount) {
-                dfs(node.getChild(i))
+            val count = runCatching { node.childCount }.getOrDefault(0)
+            for (i in 0 until count) {
+                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                dfs(child, depth + 1)
             }
         }
-        dfs(root)
+        dfs(root, 0)
         return out
     }
 
@@ -845,8 +858,8 @@ object AccessibilityController {
         var cur: AccessibilityNodeInfo? = node
         var hops = 0
         while (cur != null && hops < 12) {
-            if (isNodeClickable(cur)) return cur
-            cur = cur.parent
+            if (runCatching { isNodeClickable(cur) }.getOrDefault(false)) return cur
+            cur = runCatching { cur.parent }.getOrNull()
             hops++
         }
         return null
@@ -855,10 +868,13 @@ object AccessibilityController {
     private fun findNodeNearBounds(root: AccessibilityNodeInfo, target: Rect): AccessibilityNodeInfo? {
         var best: AccessibilityNodeInfo? = null
         var bestDist = Int.MAX_VALUE
-        fun dfs(node: AccessibilityNodeInfo?) {
-            if (node == null) return
-            if (node.isVisibleToUser) {
-                val b = Rect().apply { node.getBoundsInScreen(this) }
+        var visited = 0
+        fun dfs(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > MAX_TRAVERSAL_DEPTH || visited >= MAX_TRAVERSAL_NODES) return
+            visited++
+            if (runCatching { node.isVisibleToUser }.getOrDefault(false)) {
+                val b = Rect()
+                runCatching { node.getBoundsInScreen(b) }
                 if (!b.isEmpty) {
                     val dist = kotlin.math.abs(b.centerX() - target.centerX()) +
                         kotlin.math.abs(b.centerY() - target.centerY()) +
@@ -870,37 +886,51 @@ object AccessibilityController {
                     }
                 }
             }
-            for (i in 0 until node.childCount) {
-                dfs(node.getChild(i))
+            val count = runCatching { node.childCount }.getOrDefault(0)
+            for (i in 0 until count) {
+                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                dfs(child, depth + 1)
             }
         }
-        dfs(root)
+        dfs(root, 0)
         return best
     }
 
     private fun findFocusedOrFirstEditable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var focusedEditable: AccessibilityNodeInfo? = null
         var firstEditable: AccessibilityNodeInfo? = null
-        fun dfs(node: AccessibilityNodeInfo?) {
-            if (node == null) return
-            if (node.isEditable && node.isVisibleToUser) {
-                if (node.isFocused) {
-                    firstEditable = node
+        var visited = 0
+        fun dfs(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || focusedEditable != null || depth > MAX_TRAVERSAL_DEPTH || visited >= MAX_TRAVERSAL_NODES) return
+            visited++
+            val isEditable = runCatching { node.isEditable }.getOrDefault(false)
+            val isVisible = runCatching { node.isVisibleToUser }.getOrDefault(false)
+            if (isEditable && isVisible) {
+                if (runCatching { node.isFocused }.getOrDefault(false)) {
+                    focusedEditable = node
                     return
                 }
                 if (firstEditable == null) firstEditable = node
             }
-            for (i in 0 until node.childCount) {
-                dfs(node.getChild(i))
+            val count = runCatching { node.childCount }.getOrDefault(0)
+            for (i in 0 until count) {
+                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                dfs(child, depth + 1)
+                if (focusedEditable != null) return
             }
         }
-        dfs(root)
-        return firstEditable
+        dfs(root, 0)
+        return focusedEditable ?: firstEditable
     }
 
-    private fun findScrollableNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        if (root.isScrollable && root.isVisibleToUser) return root
-        for (i in 0 until root.childCount) {
-            val found = findScrollableNode(root.getChild(i) ?: continue)
+    private fun findScrollableNode(root: AccessibilityNodeInfo, depth: Int = 0): AccessibilityNodeInfo? {
+        if (depth > MAX_TRAVERSAL_DEPTH) return null
+        val isScroll = runCatching { root.isScrollable && root.isVisibleToUser }.getOrDefault(false)
+        if (isScroll) return root
+        val count = runCatching { root.childCount }.getOrDefault(0)
+        for (i in 0 until count) {
+            val child = runCatching { root.getChild(i) }.getOrNull() ?: continue
+            val found = findScrollableNode(child, depth + 1)
             if (found != null) return found
         }
         return null

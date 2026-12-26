@@ -30,15 +30,14 @@ class OpenCodeRuntimeManager(
     private val safController: SafFileController? = context?.let { SafFileController(it) }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
 
-    private var serverPassword: String = ""
+    @Volatile private var serverPassword: String = ""
     private var sseJob: Job? = null
     private var healthPollJob: Job? = null
     private var suiteJob: Job? = null
-    private var lastEventId: String? = null
-    private var sawSseDisconnect: Boolean = false
-    private var configuredProviders: List<ProviderConfigEntity> = emptyList()
+    @Volatile private var lastEventId: String? = null
+    @Volatile private var sawSseDisconnect: Boolean = false
+    @Volatile private var configuredProviders: List<ProviderConfigEntity> = emptyList()
 
     private val cancelledSessionIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val seenEventKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -670,7 +669,7 @@ class OpenCodeRuntimeManager(
                     if (item.id == itemId) {
                         item.copy(
                             verifiedOnDevice = verified,
-                            evidence = if (verified) "Verified by user on device at ${timeFmt.format(Date())}" else "Unverified"
+                            evidence = if (verified) "Verified by user on device at ${formatTimeNow()}" else "Unverified"
                         )
                     } else {
                         item
@@ -832,7 +831,7 @@ class OpenCodeRuntimeManager(
 
     private fun appendLog(type: String, summary: String, seq: Long? = null, isError: Boolean = false) {
         val entry = OpenCodeEventLogEntry(
-            timestamp = timeFmt.format(Date()),
+            timestamp = formatTimeNow(),
             eventType = type,
             summary = OpenCodeClient.sanitizeResponseText(summary, 240),
             seq = seq,
@@ -845,5 +844,7 @@ class OpenCodeRuntimeManager(
 
     companion object {
         const val TERMUX_RUN_COMMAND_PERMISSION = "com.termux.permission.RUN_COMMAND"
+        private val timeFormatter = ThreadLocal.withInitial { SimpleDateFormat("HH:mm:ss", Locale.US) }
+        private fun formatTimeNow(): String = timeFormatter.get()?.format(Date()).orEmpty()
     }
 }

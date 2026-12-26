@@ -52,6 +52,9 @@ data class TypingChunk(val cumulativeText: String, val delayMs: Long)
 
 object HumanGestureMath {
 
+    private fun finiteOr(value: Float, fallback: Float): Float =
+        if (value.isFinite()) value else fallback
+
     /**
      * Clamps gesture coordinates strictly inside display bounds so Android's
      * GestureDescription dispatcher does not reject or cancel edge taps.
@@ -65,8 +68,8 @@ object HumanGestureMath {
         val maxX = (screenWidthPx - 2).coerceAtLeast(2).toFloat()
         val maxY = (screenHeightPx - 2).coerceAtLeast(2).toFloat()
         return Point2F(
-            x = x.coerceIn(1f, maxX),
-            y = y.coerceIn(1f, maxY)
+            x = finiteOr(x, 1f).coerceIn(1f, maxX),
+            y = finiteOr(y, 1f).coerceIn(1f, maxY)
         )
     }
 
@@ -81,17 +84,24 @@ object HumanGestureMath {
         endY: Float,
         curveOffsetPx: Float
     ): Point2F {
-        val midX = (startX + endX) / 2f
-        val midY = (startY + endY) / 2f
-        val dx = endX - startX
-        val dy = endY - startY
+        val sx = finiteOr(startX, 1f)
+        val sy = finiteOr(startY, 1f)
+        val ex = finiteOr(endX, 1f)
+        val ey = finiteOr(endY, 1f)
+        val safeOffset = finiteOr(curveOffsetPx, 0f)
+        val midX = (sx + ex) / 2f
+        val midY = (sy + ey) / 2f
+        val dx = ex - sx
+        val dy = ey - sy
         val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
-        if (dist < 1f || curveOffsetPx == 0f) return Point2F(midX, midY)
+        if (!dist.isFinite() || dist < 1f || safeOffset == 0f) {
+            return Point2F(midX.coerceAtLeast(1f), midY.coerceAtLeast(1f))
+        }
         val nx = -dy / dist
         val ny = dx / dist
         return Point2F(
-            x = (midX + nx * curveOffsetPx).coerceAtLeast(1f),
-            y = (midY + ny * curveOffsetPx).coerceAtLeast(1f)
+            x = (midX + nx * safeOffset).coerceAtLeast(1f),
+            y = (midY + ny * safeOffset).coerceAtLeast(1f)
         )
     }
 
@@ -104,16 +114,18 @@ object HumanGestureMath {
         startRadius: Float,
         endRadius: Float
     ): Pair<Pair<Point2F, Point2F>, Pair<Point2F, Point2F>> {
-        val r0 = startRadius.coerceIn(20f, 900f)
-        val r1 = endRadius.coerceIn(20f, 900f)
+        val cx = finiteOr(centerX, 1f)
+        val cy = finiteOr(centerY, 1f)
+        val r0 = finiteOr(startRadius, 65f).coerceIn(20f, 900f)
+        val r1 = finiteOr(endRadius, 65f).coerceIn(20f, 900f)
         val dx0 = r0 * 0.7071f
         val dy0 = r0 * 0.7071f
         val dx1 = r1 * 0.7071f
         val dy1 = r1 * 0.7071f
-        val finger1 = Point2F((centerX - dx0).coerceAtLeast(1f), (centerY + dy0).coerceAtLeast(1f)) to
-            Point2F((centerX - dx1).coerceAtLeast(1f), (centerY + dy1).coerceAtLeast(1f))
-        val finger2 = Point2F((centerX + dx0).coerceAtLeast(1f), (centerY - dy0).coerceAtLeast(1f)) to
-            Point2F((centerX + dx1).coerceAtLeast(1f), (centerY - dy1).coerceAtLeast(1f))
+        val finger1 = Point2F((cx - dx0).coerceAtLeast(1f), (cy + dy0).coerceAtLeast(1f)) to
+            Point2F((cx - dx1).coerceAtLeast(1f), (cy + dy1).coerceAtLeast(1f))
+        val finger2 = Point2F((cx + dx0).coerceAtLeast(1f), (cy - dy0).coerceAtLeast(1f)) to
+            Point2F((cx + dx1).coerceAtLeast(1f), (cy - dy1).coerceAtLeast(1f))
         return finger1 to finger2
     }
 
