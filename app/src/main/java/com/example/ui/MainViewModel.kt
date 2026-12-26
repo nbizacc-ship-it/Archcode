@@ -66,8 +66,12 @@ import com.example.proxy.LocalProxyService
 import com.example.proxy.ProxyRuntimeManager
 import com.example.proxy.ProxyRuntimeState
 import com.example.proxy.ProxyStatus
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -206,7 +210,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val githubState: StateFlow<GitHubUiState> = _githubState.asStateFlow()
 
     private var streamJob: Job? = null
-    private var fallbackServer: LocalHttpProxyServer? = null
+    @Volatile private var fallbackServer: LocalHttpProxyServer? = null
+    private val proxyEnsureMutex = Mutex()
 
     init {
         viewModelScope.launch {
@@ -302,44 +307,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startLocalProxy() {
         val port = riceConfig.value.proxyPort
-        runCatching { LocalProxyService.start(getApplication(), port) }
-            .onFailure {
-                // Fallback to direct in-process proxy server if ForegroundService start is restricted
-                startInProcessFallback(port)
-            }
         viewModelScope.launch {
-            repeat(6) {
-                delay(350)
-                if (proxyState.value.status == ProxyStatus.RUNNING) {
-                    refreshModelsFromEndpoint(proxyState.value.localUrl)
-                    return@launch
-                }
-            }
-            if (proxyState.value.status != ProxyStatus.RUNNING) {
-                startInProcessFallback(port)
-                refreshModelsFromEndpoint(proxyState.value.localUrl)
+            val ready = ensureLocalProxyListening(port)
+            runCatching { LocalProxyService.start(getApplication(), port) }
+            if (ready) {
+                refreshModelsFromEndpoint("http://127.0.0.1:$port")
             }
         }
     }
 
     private fun startInProcessFallback(port: Int) {
         viewModelScope.launch {
-            val res = syncService.syncFromRepo()
-            ProxyRuntimeManager.updateSyncedCounts(res.providersCount, res.modelsCount, res.summary)
+            ensureLocalProxyListening(port)
+        }
+    }
+
+    private suspend fun ensureLocalProxyListening(port: Int): Boolean = proxyEnsureMutex.withLock {
+        withContext(Dispatchers.IO) {
+            if (ProxyRuntimeManager.isPortListening(port, 180)) {
+                if (proxyState.value.status != ProxyStatus.RUNNING || proxyState.value.port != port) {
+                    ProxyRuntimeManager.setStatus(ProxyStatus.RUNNING, port = port)
+                }
+                return@withContext true
+            }
             fallbackServer?.stop()
             val srv = LocalHttpProxyServer(getApplication(), port)
-            fallbackServer = srv
-            srv.start()
-                .onSuccess {
-                    ProxyRuntimeManager.setStatus(ProxyStatus.RUNNING, port = port, summary = res.summary)
+            val startRes = srv.start()
+            if (startRes.isSuccess) {
+                fallbackServer = srv
+                ProxyRuntimeManager.setStatus(
+                    ProxyStatus.RUNNING,
+                    port = port,
+                    summary = "Localhost proxy ready — syncing provider catalogs..."
+                )
+                viewModelScope.launch {
+                    runCatching { syncService.syncFromRepo() }.onSuccess { res ->
+                        ProxyRuntimeManager.updateSyncedCounts(res.providersCount, res.modelsCount, res.summary)
+                    }
                 }
-                .onFailure { err ->
-                    ProxyRuntimeManager.setStatus(
-                        ProxyStatus.ERROR,
-                        port = port,
-                        errorMessage = err.message ?: "Failed to bind port $port"
-                    )
-                }
+                return@withContext true
+            }
+            srv.destroy()
+            if (ProxyRuntimeManager.isPortListening(port, 200)) {
+                ProxyRuntimeManager.setStatus(ProxyStatus.RUNNING, port = port)
+                return@withContext true
+            }
+            ProxyRuntimeManager.setStatus(
+                ProxyStatus.ERROR,
+                port = port,
+                errorMessage = startRes.exceptionOrNull()?.message ?: "Failed to bind port $port"
+            )
+            false
         }
     }
 
@@ -535,14 +553,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         streamJob = viewModelScope.launch {
-            // Auto-start embedded local proxy (serves both Legacy Engine and OpenCode's archcode-proxy LLM gateway)
-            if (!cfg.useExternalServer && proxyState.value.status != ProxyStatus.RUNNING) {
-                startLocalProxy()
-                var waited = 0
-                while (proxyState.value.status != ProxyStatus.RUNNING && waited < 4000) {
-                    delay(200)
-                    waited += 200
-                }
+            // Always verify the embedded loopback proxy is actually listening (never trust stale RUNNING state).
+            if (!cfg.useExternalServer) {
+                ensureLocalProxyListening(cfg.proxyPort)
             }
 
             val userMsg = ChatMessageEntity(
@@ -632,24 +645,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var finalTokensOut = 0
             var streamErr: String? = null
 
-            proxyClient.streamMessages(
-                baseUrl = activeEndpointUrl(),
-                modelId = selectedModelSpec,
-                systemPrompt = session?.systemPrompt ?: "You are a concise, expert software engineer.",
-                messages = turns
-            ).collect { evt ->
-                when (evt) {
-                    is StreamChunkEvent.ThinkingDelta -> _streamingThinking.update { it + evt.text }
-                    is StreamChunkEvent.TextDelta -> _streamingText.update { it + evt.text }
-                    is StreamChunkEvent.FunctionCalls -> Unit
-                    is StreamChunkEvent.Completed -> {
-                        finalTokensIn = evt.inputTokens
-                        finalTokensOut = evt.outputTokens
-                    }
-                    is StreamChunkEvent.Error -> {
-                        streamErr = evt.message
+            val targetBaseUrl = activeEndpointUrl()
+            val sysPrompt = session?.systemPrompt ?: "You are a concise, expert software engineer."
+            var attempt = 0
+            while (attempt < 2) {
+                attempt++
+                streamErr = null
+                proxyClient.streamMessages(
+                    baseUrl = targetBaseUrl,
+                    modelId = selectedModelSpec,
+                    systemPrompt = sysPrompt,
+                    messages = turns
+                ).collect { evt ->
+                    when (evt) {
+                        is StreamChunkEvent.ThinkingDelta -> _streamingThinking.update { it + evt.text }
+                        is StreamChunkEvent.TextDelta -> _streamingText.update { it + evt.text }
+                        is StreamChunkEvent.FunctionCalls -> Unit
+                        is StreamChunkEvent.Completed -> {
+                            finalTokensIn = evt.inputTokens
+                            finalTokensOut = evt.outputTokens
+                        }
+                        is StreamChunkEvent.Error -> {
+                            streamErr = evt.message
+                        }
                     }
                 }
+                val isLocalConnRefused = !cfg.useExternalServer &&
+                    _streamingText.value.isBlank() &&
+                    _streamingThinking.value.isBlank() &&
+                    streamErr != null &&
+                    (streamErr.orEmpty().contains("Failed to connect", ignoreCase = true) ||
+                        streamErr.orEmpty().contains("ECONNREFUSED", ignoreCase = true) ||
+                        streamErr.orEmpty().contains("Connection refused", ignoreCase = true))
+                if (attempt == 1 && isLocalConnRefused) {
+                    ensureLocalProxyListening(cfg.proxyPort)
+                    delay(120)
+                    continue
+                }
+                break
             }
 
             val accText = _streamingText.value

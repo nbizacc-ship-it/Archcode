@@ -3,6 +3,8 @@ package com.example
 import androidx.compose.ui.graphics.Color
 import com.example.agent.AgentRepository
 import com.example.agent.AgentToolExecutor
+import com.example.agent.trainer.OnlineTrainerScheduler
+import com.example.agent.trainer.TrainerSandboxSimulator
 import com.example.computeruse.HumanGestureMath
 import com.example.computeruse.SafFileController
 import com.example.computeruse.ScreenCaptureService
@@ -11,6 +13,7 @@ import com.example.data.local.ProviderConfigEntity
 import com.example.data.network.RepoProviderSyncService
 import com.example.data.preferences.RiceConfig
 import com.example.data.preferences.parseHexColor
+import com.example.proxy.ProxyRuntimeManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -18,6 +21,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.StringReader
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -201,5 +206,97 @@ class BugHuntRegressionUnitTest {
         assertTrue(done.await(5, TimeUnit.SECONDS))
         pool.shutdownNow()
         assertEquals(0, errors.get())
+    }
+
+    private fun testProvider(
+        id: String,
+        apiFormat: String = "OPENAI",
+        apiKey: String = "",
+        isEnabled: Boolean = true,
+        defaultModelId: String = "$id-model"
+    ) = ProviderConfigEntity(
+        id = id,
+        name = id,
+        shortTag = id.take(3).uppercase(),
+        baseUrl = "https://example.com/v1",
+        apiKey = apiKey,
+        apiFormat = apiFormat,
+        isEnabled = isEnabled,
+        isFreeTier = true,
+        defaultModelId = defaultModelId,
+        availableModelsCsv = defaultModelId,
+        mappedTier = "fast",
+        signupHint = "",
+        sortOrder = 0
+    )
+
+    @Test
+    fun `trainer isProviderUsableForDrill skips blank keys ollama and unready firebase`() {
+        assertFalse(OnlineTrainerScheduler.isProviderUsableForDrill(testProvider("nvidia_nim", apiKey = ""), firebaseReady = true))
+        assertFalse(OnlineTrainerScheduler.isProviderUsableForDrill(testProvider("nvidia_nim", apiKey = "zero-key"), firebaseReady = true))
+        assertFalse(OnlineTrainerScheduler.isProviderUsableForDrill(testProvider("ollama", apiKey = "local"), firebaseReady = true))
+        assertFalse(OnlineTrainerScheduler.isProviderUsableForDrill(testProvider("sandbox_gemini", apiFormat = "FIREBASE_AI", apiKey = "zero-key"), firebaseReady = false))
+        assertTrue(OnlineTrainerScheduler.isProviderUsableForDrill(testProvider("sandbox_gemini", apiFormat = "FIREBASE_AI", apiKey = "zero-key"), firebaseReady = true))
+        assertTrue(OnlineTrainerScheduler.isProviderUsableForDrill(testProvider("pollinations", apiFormat = "OPENAI_DIRECT", apiKey = "zero-key"), firebaseReady = false))
+        assertFalse(OnlineTrainerScheduler.isProviderUsableForDrill(testProvider("pollinations", apiFormat = "OPENAI_DIRECT", apiKey = "zero-key", isEnabled = false), firebaseReady = true))
+        assertTrue(OnlineTrainerScheduler.isProviderUsableForDrill(testProvider("groq", apiKey = "gsk_real_key"), firebaseReady = false))
+    }
+
+    @Test
+    fun `trainer buildOrderedDrillCandidates filters unusable active provider and keeps zero-key fallbacks`() {
+        val providers = listOf(
+            testProvider("nvidia_nim", apiKey = ""),
+            testProvider("sandbox_gemini", apiFormat = "FIREBASE_AI", apiKey = "zero-key", defaultModelId = "gemini-2.5-flash"),
+            testProvider("pollinations", apiFormat = "OPENAI_DIRECT", apiKey = "zero-key", defaultModelId = "openai"),
+            testProvider("groq", apiKey = "gsk_key", defaultModelId = "llama-3.3-70b"),
+            testProvider("openrouter", apiKey = "sk-or", defaultModelId = "or-model"),
+            testProvider("cerebras", apiKey = "cbr-key", defaultModelId = "cb-model")
+        )
+
+        val withFirebase = OnlineTrainerScheduler.buildOrderedDrillCandidates(
+            providers = providers,
+            activeProviderId = "nvidia_nim",
+            activeModelId = "nemotron-3.5-super-vl",
+            firebaseReady = true,
+            maxCandidates = 5
+        )
+        assertFalse(withFirebase.any { it.first.id == "nvidia_nim" })
+        assertEquals("sandbox_gemini", withFirebase.first().first.id)
+        assertTrue(withFirebase.any { it.first.id == "pollinations" })
+        assertEquals(5, withFirebase.size)
+
+        val withoutFirebase = OnlineTrainerScheduler.buildOrderedDrillCandidates(
+            providers = providers,
+            activeProviderId = "nvidia_nim",
+            activeModelId = "nemotron-3.5-super-vl",
+            firebaseReady = false,
+            maxCandidates = 3
+        )
+        assertFalse(withoutFirebase.any { it.first.id == "sandbox_gemini" })
+        assertEquals("pollinations", withoutFirebase.first().first.id)
+        assertEquals(3, withoutFirebase.size)
+    }
+
+    @Test
+    fun `trainer buildDrillSystemPrompt advertises canonical tool names`() {
+        val scenario = TrainerSandboxSimulator.scenarios().first()
+        val prompt = TrainerSandboxSimulator.buildDrillSystemPrompt(scenario)
+        assertTrue(prompt.contains("Known tool names:"))
+        assertTrue(prompt.contains("files.write"))
+        assertTrue(prompt.contains("device.get_screen_state"))
+        assertTrue(prompt.contains("ui.type_gboard"))
+        assertTrue(prompt.contains("agent.spawn_subagents"))
+    }
+
+    @Test
+    fun `proxy runtime manager isPortListening detects live and closed loopback socket`() {
+        val socket = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val port = socket.localPort
+        try {
+            assertTrue(ProxyRuntimeManager.isPortListening(port, timeoutMs = 250))
+        } finally {
+            socket.close()
+        }
+        assertFalse(ProxyRuntimeManager.isPortListening(port, timeoutMs = 250))
     }
 }

@@ -22,6 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -153,14 +154,17 @@ class OnlineTrainerScheduler(private val context: Context) {
                 val recent = intelRepo.getRecentDrillsOnce(30)
                 val currentTier = intelRepo.trainerStatus.value.currentTier
                 val weakest = ReasoningGraphEngine.selectWeakestCategory(recent, TrainerSandboxSimulator.allCategories)
-                val recentIds = recent.take(4).map { it.scenarioTitle }.toSet()
+                val recentTitles = recent.take(4).map { it.scenarioTitle }.toSet()
+                val recentScenarioIds = recent.take(4).mapNotNull {
+                    runCatching { JSONObject(it.scenarioPayloadJson).optString("scenario_id") }.getOrNull()?.takeIf(String::isNotBlank)
+                }.toSet()
                 val scenario = TrainerSandboxSimulator.selectNextScenario(
                     currentTier = currentTier,
                     weakestCategory = weakest,
-                    recentScenarioIds = recent.take(4).mapNotNull { it.id.substringAfterLast('_').takeIf(String::isNotBlank) }.toSet()
+                    recentScenarioIds = recentScenarioIds
                 ).let { cand ->
-                    if (cand.title in recentIds) {
-                        TrainerSandboxSimulator.scenarios().firstOrNull { it.title !in recentIds } ?: cand
+                    if (cand.title in recentTitles) {
+                        TrainerSandboxSimulator.scenarios().firstOrNull { it.title !in recentTitles } ?: cand
                     } else cand
                 }
 
@@ -181,7 +185,7 @@ class OnlineTrainerScheduler(private val context: Context) {
                     }
                 }
 
-                val (modelOutput, hitRateLimitOrErr) = invokeFastModel(
+                val (modelOutput, hitRateLimit, lastErrReason) = invokeFastModel(
                     providers = providers,
                     activeProviderId = activeProviderId,
                     activeModelId = activeModelId,
@@ -191,14 +195,18 @@ class OnlineTrainerScheduler(private val context: Context) {
 
                 val duration = System.currentTimeMillis() - startedMs
                 if (modelOutput.isNullOrBlank()) {
-                    if (hitRateLimitOrErr) {
+                    if (hitRateLimit) {
                         backoffMinutes = if (backoffMinutes == 0L) 15L else min(backoffMinutes * 2, 30L)
                     }
                     intelRepo.updateTrainerStatus {
                         it.copy(
                             isRunningDrill = false,
                             backoffActive = backoffMinutes > 0L,
-                            lastMessage = if (hitRateLimitOrErr) "Rate-limited — backing off ${backoffMinutes}m" else "Drill skipped (provider unavailable)"
+                            lastMessage = when {
+                                hitRateLimit -> "Rate-limited — backing off ${backoffMinutes}m"
+                                lastErrReason.isNotBlank() -> "Drill skipped ($lastErrReason)"
+                                else -> "Drill skipped (no usable provider)"
+                            }
                         )
                     }
                     return@launch
@@ -212,6 +220,7 @@ class OnlineTrainerScheduler(private val context: Context) {
                     category = scenario.category,
                     scenarioTitle = scenario.title,
                     scenarioPayloadJson = JSONObject()
+                        .put("scenario_id", scenario.id)
                         .put("prompt", scenario.prompt)
                         .put("domain", scenario.domain)
                         .toString(),
@@ -282,27 +291,20 @@ class OnlineTrainerScheduler(private val context: Context) {
         activeModelId: String,
         systemPrompt: String,
         userPrompt: String
-    ): Pair<String?, Boolean> {
-        val enabled = providers.filter { it.isEnabled }
+    ): Triple<String?, Boolean, String> {
         val fbReady = isFirebaseReady()
-        val ordered = buildList {
-            val active = enabled.firstOrNull { it.id == activeProviderId }
-            if (active != null) {
-                if (active.id == "google_aistudio") add(active to "gemini-3.5-flash-lite")
-                add(active to activeModelId.ifBlank { active.defaultModelId })
-            }
-            enabled.filter { it.id != activeProviderId }.forEach { other ->
-                val usable = when {
-                    other.apiFormat == "FIREBASE_AI" -> fbReady
-                    other.id == "pollinations" -> true
-                    other.id == "ollama" -> false
-                    else -> other.apiKey.isNotBlank() && other.apiKey != "zero-key"
-                }
-                if (usable) add(other to other.defaultModelId)
-            }
-        }.distinctBy { "${it.first.id}/${it.second}" }.take(3)
+        val ordered = buildOrderedDrillCandidates(
+            providers = providers,
+            activeProviderId = activeProviderId,
+            activeModelId = activeModelId,
+            firebaseReady = fbReady
+        )
+        if (ordered.isEmpty()) {
+            return Triple(null, false, "no configured AI provider")
+        }
 
         var sawRateLimit = false
+        var lastErr = ""
         for ((prov, model) in ordered) {
             if (prov.apiFormat == "FIREBASE_AI") {
                 if (!fbReady) continue
@@ -326,15 +328,17 @@ class OnlineTrainerScheduler(private val context: Context) {
                     if (ex is CancellationException) throw ex
                     errMsg = ex.message.orEmpty()
                 }
-                if (sb.isNotBlank()) return sb.toString() to false
+                if (sb.isNotBlank()) return Triple(sb.toString(), false, "")
                 if (errMsg.contains("429") || errMsg.contains("quota", ignoreCase = true)) sawRateLimit = true
+                if (errMsg.isNotBlank()) lastErr = "${prov.shortTag}: ${errMsg.take(60)}"
             } else {
-                val (text, rl) = callOpenAi(prov, model, systemPrompt, userPrompt)
-                if (!text.isNullOrBlank()) return text to false
+                val (text, rl, err) = callOpenAi(prov, model, systemPrompt, userPrompt)
+                if (!text.isNullOrBlank()) return Triple(text, false, "")
                 if (rl) sawRateLimit = true
+                if (err.isNotBlank()) lastErr = "${prov.shortTag}: ${err.take(60)}"
             }
         }
-        return null to sawRateLimit
+        return Triple(null, sawRateLimit, lastErr)
     }
 
     private fun callOpenAi(
@@ -342,12 +346,15 @@ class OnlineTrainerScheduler(private val context: Context) {
         model: String,
         systemPrompt: String,
         userPrompt: String
-    ): Pair<String?, Boolean> = runCatching {
+    ): Triple<String?, Boolean, String> = runCatching {
         val url = if (provider.apiFormat == "OPENAI_DIRECT") provider.baseUrl.trimEnd('/') else "${provider.baseUrl.trimEnd('/')}/chat/completions"
+        if (url.toHttpUrlOrNull() == null) {
+            return@runCatching Triple(null, false, "invalid base URL")
+        }
         val payload = JSONObject().apply {
             put("model", model)
             put("stream", false)
-            put("max_tokens", 280)
+            put("max_tokens", 700)
             put("temperature", 0.2)
             put(
                 "messages",
@@ -364,13 +371,15 @@ class OnlineTrainerScheduler(private val context: Context) {
             req.addHeader("Authorization", "Bearer ${provider.apiKey}")
         }
         httpClient.newCall(req.build()).execute().use { resp ->
-            if (resp.code == 429 || resp.code == 402) return@use null to true
-            if (!resp.isSuccessful) return@use null to false
+            if (resp.code == 429 || resp.code == 402) return@use Triple(null, true, "HTTP ${resp.code}")
+            if (!resp.isSuccessful) return@use Triple(null, false, "HTTP ${resp.code}")
             val raw = resp.body?.string().orEmpty()
-            val text = JSONObject(raw).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
-            text to false
+            val text = extractOpenAiDrillText(raw)
+            if (text.isNullOrBlank()) Triple(null, false, "empty response") else Triple(text, false, "")
         }
-    }.getOrDefault(null to false)
+    }.getOrElse { ex ->
+        Triple(null, false, ex.message?.take(48) ?: ex.javaClass.simpleName)
+    }
 
     private fun isOnline(): Boolean = runCatching {
         val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return@runCatching true
@@ -395,5 +404,57 @@ class OnlineTrainerScheduler(private val context: Context) {
             instance ?: synchronized(this) {
                 instance ?: OnlineTrainerScheduler(context.applicationContext).also { instance = it }
             }
+
+        internal fun isProviderUsableForDrill(provider: ProviderConfigEntity, firebaseReady: Boolean): Boolean {
+            if (!provider.isEnabled) return false
+            return when {
+                provider.apiFormat == "FIREBASE_AI" -> firebaseReady
+                provider.id == "pollinations" -> true
+                provider.id == "ollama" -> false
+                else -> provider.apiKey.isNotBlank() && provider.apiKey != "zero-key"
+            }
+        }
+
+        internal fun buildOrderedDrillCandidates(
+            providers: List<ProviderConfigEntity>,
+            activeProviderId: String,
+            activeModelId: String,
+            firebaseReady: Boolean,
+            maxCandidates: Int = 5
+        ): List<Pair<ProviderConfigEntity, String>> {
+            val usable = providers.filter { isProviderUsableForDrill(it, firebaseReady) }
+            val candidates = buildList {
+                val active = usable.firstOrNull { it.id == activeProviderId }
+                if (active != null) {
+                    val model = activeModelId.trim().ifBlank { active.defaultModelId }
+                    if (model.isNotBlank()) add(active to model)
+                }
+                usable.firstOrNull { it.apiFormat == "FIREBASE_AI" }?.let { fb ->
+                    if (fb.defaultModelId.isNotBlank()) add(fb to fb.defaultModelId)
+                }
+                usable.firstOrNull { it.id == "pollinations" }?.let { poll ->
+                    if (poll.defaultModelId.isNotBlank()) add(poll to poll.defaultModelId)
+                }
+                usable.forEach { other ->
+                    if (other.id != activeProviderId && other.apiFormat != "FIREBASE_AI" && other.id != "pollinations") {
+                        if (other.defaultModelId.isNotBlank()) add(other to other.defaultModelId)
+                    }
+                }
+            }
+            return candidates
+                .distinctBy { "${it.first.id}/${it.second}" }
+                .take(maxCandidates.coerceAtLeast(1))
+        }
+
+        internal fun extractOpenAiDrillText(rawJson: String): String? {
+            if (rawJson.isBlank()) return null
+            val msg = runCatching {
+                JSONObject(rawJson).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+            }.getOrNull() ?: return null
+            val content = if (!msg.isNull("content")) msg.optString("content", "").trim() else ""
+            if (content.isNotEmpty() && content != "null") return content
+            val reasoning = if (!msg.isNull("reasoning_content")) msg.optString("reasoning_content", "").trim() else ""
+            return reasoning.takeIf { it.isNotEmpty() && it != "null" }
+        }
     }
 }

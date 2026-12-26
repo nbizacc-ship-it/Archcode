@@ -65,47 +65,57 @@ class LocalProxyService : Service() {
     private fun bootProxy(port: Int) {
         stopRequested = false
         bootJob?.cancel()
-        ProxyRuntimeManager.setStatus(
-            status = ProxyStatus.SYNCING_REPO,
-            port = port,
-            summary = "Syncing free providers from alishahryar1/free-claude-code..."
-        )
         bootJob = scope.launch {
-            val syncResult = RepoProviderSyncService(applicationContext).syncFromRepo()
             if (stopRequested || !isActive) return@launch
-            ProxyRuntimeManager.updateSyncedCounts(
-                providersCount = syncResult.providersCount,
-                modelsCount = syncResult.modelsCount,
-                summary = syncResult.summary
-            )
-            server?.stop()
-            val instance = LocalHttpProxyServer(applicationContext, port)
-            if (stopRequested || !isActive) {
-                instance.destroy()
-                return@launch
-            }
-            server = instance
-            instance.start()
-                .onSuccess {
+            if (ProxyRuntimeManager.isPortListening(port, 160)) {
+                ProxyRuntimeManager.setStatus(status = ProxyStatus.RUNNING, port = port)
+            } else {
+                server?.stop()
+                val instance = LocalHttpProxyServer(applicationContext, port)
+                if (stopRequested || !isActive) {
+                    instance.destroy()
+                    return@launch
+                }
+                val startRes = instance.start()
+                if (startRes.isSuccess) {
                     if (stopRequested || !isActive) {
                         instance.stop()
+                        return@launch
+                    }
+                    server = instance
+                    ProxyRuntimeManager.setStatus(
+                        status = ProxyStatus.RUNNING,
+                        port = port,
+                        summary = "Localhost proxy ready — syncing provider catalogs..."
+                    )
+                } else {
+                    val err = startRes.exceptionOrNull()
+                    if (ProxyRuntimeManager.isPortListening(port, 160)) {
+                        instance.destroy()
+                        ProxyRuntimeManager.setStatus(status = ProxyStatus.RUNNING, port = port)
                     } else {
-                        ProxyRuntimeManager.setStatus(
-                            status = ProxyStatus.RUNNING,
-                            port = port,
-                            summary = syncResult.summary
-                        )
+                        instance.destroy()
+                        if (!stopRequested) {
+                            ProxyRuntimeManager.setStatus(
+                                status = ProxyStatus.ERROR,
+                                port = port,
+                                errorMessage = err?.message ?: "Failed to bind port $port"
+                            )
+                        }
+                        return@launch
                     }
                 }
-                .onFailure { err ->
-                    if (!stopRequested) {
-                        ProxyRuntimeManager.setStatus(
-                            status = ProxyStatus.ERROR,
-                            port = port,
-                            errorMessage = err.message ?: "Failed to bind port $port"
-                        )
-                    }
-                }
+            }
+
+            // Sync provider catalogs in the background after the loopback socket is already accepting requests.
+            val syncResult = runCatching { RepoProviderSyncService(applicationContext).syncFromRepo() }.getOrNull()
+            if (syncResult != null && !stopRequested && isActive) {
+                ProxyRuntimeManager.updateSyncedCounts(
+                    providersCount = syncResult.providersCount,
+                    modelsCount = syncResult.modelsCount,
+                    summary = syncResult.summary
+                )
+            }
         }
     }
 

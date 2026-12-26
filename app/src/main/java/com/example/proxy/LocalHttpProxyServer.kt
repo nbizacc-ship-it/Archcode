@@ -1195,7 +1195,8 @@ class LocalHttpProxyServer(
             "run_drill" -> {
                 val cfg = agentRepo.getConfigOnce()
                 val providers = db.providerConfigDao().getAllOnce()
-                val activeProv = providers.firstOrNull { it.isEnabled && (it.id == "pollinations" || it.apiKey.isNotBlank()) }
+                val fbReady = isFirebaseReady()
+                val activeProv = providers.firstOrNull { OnlineTrainerScheduler.isProviderUsableForDrill(it, fbReady) }
                 val res = trainerScheduler.runSingleDrillNow(
                     agentConfig = cfg,
                     providers = providers,

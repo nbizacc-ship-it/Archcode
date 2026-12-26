@@ -81,4 +81,23 @@ class BugHuntRegressionRobolectricTest {
         assertTrue(indexFile.exists())
         assertEquals("<h1>Keep Me</h1>", indexFile.readText())
     }
+
+    @Test
+    fun `trainer extractOpenAiDrillText handles content JSON null and reasoning_content fallback`() {
+        val normalJson = """{"choices":[{"message":{"content":"<tool_call>{\"name\":\"files.write\",\"args\":{\"path\":\"index.html\"}}</tool_call>"}}]}"""
+        val normal = com.example.agent.trainer.OnlineTrainerScheduler.extractOpenAiDrillText(normalJson)
+        assertTrue(normal != null && normal.contains("files.write"))
+
+        val reasoningFallbackJson = """{"choices":[{"message":{"content":null,"reasoning_content":"Check lock state via device.get_screen_state"}}]}"""
+        assertEquals(
+            "Check lock state via device.get_screen_state",
+            com.example.agent.trainer.OnlineTrainerScheduler.extractOpenAiDrillText(reasoningFallbackJson)
+        )
+
+        val stringNullJson = """{"choices":[{"message":{"content":"null","reasoning_content":"  "}}]}"""
+        assertEquals(null, com.example.agent.trainer.OnlineTrainerScheduler.extractOpenAiDrillText(stringNullJson))
+
+        assertEquals(null, com.example.agent.trainer.OnlineTrainerScheduler.extractOpenAiDrillText(""))
+        assertEquals(null, com.example.agent.trainer.OnlineTrainerScheduler.extractOpenAiDrillText("{not-json"))
+    }
 }

@@ -43,7 +43,20 @@ object ProxyRuntimeManager {
     private val _state = MutableStateFlow(ProxyRuntimeState())
     val state: StateFlow<ProxyRuntimeState> = _state.asStateFlow()
 
-    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private val timeFormat = ThreadLocal.withInitial { SimpleDateFormat("HH:mm:ss", Locale.US) }
+
+    fun isPortListening(port: Int, timeoutMs: Int = 200): Boolean {
+        if (port !in 1..65535) return false
+        return runCatching {
+            java.net.Socket().use { socket ->
+                socket.connect(
+                    java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), port),
+                    timeoutMs.coerceIn(50, 2000)
+                )
+            }
+            true
+        }.getOrDefault(false)
+    }
 
     fun setStatus(
         status: ProxyStatus,
@@ -87,7 +100,7 @@ object ProxyRuntimeManager {
     fun appendLog(method: String, path: String, detail: String, isError: Boolean = false, incrementRequests: Boolean = true) {
         val entry = ProxyLogEntry(
             id = System.nanoTime(),
-            time = timeFormat.format(Date()),
+            time = timeFormat.get()?.format(Date()).orEmpty(),
             method = method,
             path = path,
             detail = detail,
